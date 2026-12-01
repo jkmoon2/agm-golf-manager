@@ -1,7 +1,7 @@
 // /src/eventTemplates/hiddenEvent/HiddenEventMonitor.jsx
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { computeHiddenEvent, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs } from '../../events/hiddenEvent';
+import { computeHiddenEvent, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenForbiddenPairs, isHiddenForbiddenPair } from '../../events/hiddenEvent';
 
 const fmt = (value) => {
   const n = Number(value);
@@ -66,6 +66,7 @@ export default function HiddenEventMonitor({
   onAssignFourball,
   onAssignSelection,
   onCancelSelection,
+  onSaveForbiddenPairs,
 }) {
   const cfg = normalizeHiddenEventParams(eventDef?.params);
   const data = computeHiddenEvent(eventDef, participants, inputsByEvent, { roomNames });
@@ -78,12 +79,19 @@ export default function HiddenEventMonitor({
   const [showUnregistered, setShowUnregistered] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [draftById, setDraftById] = useState({});
+  const [savingId, setSavingId] = useState('');
+  const [avoidOpen, setAvoidOpen] = useState(false);
+  const [avoidDraft, setAvoidDraft] = useState([]);
+  const [avoidA, setAvoidA] = useState('');
+  const [avoidB, setAvoidB] = useState('');
+  const [avoidBusy, setAvoidBusy] = useState(false);
 
   useEffect(() => {
     setDirectionFilter('');
     setShowUnregistered(false);
     setEditMode(false);
     setDraftById({});
+    setAvoidOpen(false);
   }, [eventDef?.id]);
 
   const getFourballDirection = (row) => {
@@ -169,7 +177,7 @@ export default function HiddenEventMonitor({
       if (cfg.fourballMode === 'select') {
         map[meId] = safeParticipants.filter((p) => {
           const pid = String(p?.id ?? '');
-          if (!pid || pid === meId) return false;
+          if (!pid || pid === meId || isHiddenForbiddenPair(cfg,meId,pid)) return false;
           if (cfg.excludeSameGroupTargets !== false && myGroup && getGroupNo(p) === myGroup) return false;
           return true;
         });
@@ -180,10 +188,11 @@ export default function HiddenEventMonitor({
       const targetSide = mySide === 'A' ? 'B' : mySide === 'B' ? 'A' : '';
       map[meId] = safeParticipants.filter((p) => {
         const pid = String(p?.id ?? '');
-        if (!pid || pid === meId) return false;
+        if (!pid || pid === meId || isHiddenForbiddenPair(cfg,meId,pid)) return false;
         if (!targetSide || getHiddenFourballSide(p, cfg) !== targetSide) return false;
-        const pairedWith = currentPartnerById[pid];
-        return !pairedWith || String(pairedWith) === meId;
+        // 관리자는 이미 다른 팀에 포함된 참가자도 강제 지정할 수 있습니다.
+        // 이전 양쪽 팀원 정리는 저장 트랜잭션에서 함께 처리합니다.
+        return true;
       });
     });
     return map;
@@ -192,21 +201,57 @@ export default function HiddenEventMonitor({
   const assignOne = async (me) => {
     const meId = String(me?.id ?? '');
     const partnerId = String(draftById?.[meId] || '');
-    if (!meId || !partnerId) {
-      alert('배정할 상대를 선택하세요.');
-      return;
+    if (!meId || !partnerId || savingId) return;
+    const partner = safeParticipants.find(p=>String(p?.id ?? '')===partnerId);
+    if (!partner) { alert('상대를 다시 선택해주세요.'); return; }
+    if (cfg.mode === 'fourball' && isHiddenForbiddenPair(cfg,meId,partnerId)) {
+      alert('금지-페어에 등록된 참가자는 같은 팀이 될 수 없습니다.'); return;
     }
-    const partner = safeParticipants.find((p) => String(p?.id ?? '') === partnerId);
-    if (!partner) {
-      alert('선택한 상대를 찾을 수 없습니다.');
-      return;
-    }
-    if (typeof onAssignSelection === 'function') await onAssignSelection(me, partner);
+    try {
+      setSavingId(meId);
+      if (typeof onAssignSelection === 'function') await onAssignSelection(me,partner);
+      setDraftById(prev=>({...prev,[meId]:''}));
+    } catch(e) {
+      console.warn('[HiddenEventMonitor] 강제배정 실패',e);
+      alert(`강제 배정에 실패했습니다. ${e?.message || e}`);
+    } finally { setSavingId(''); }
   };
 
   const cancelOne = async (me) => {
-    if (!me) return;
-    if (typeof onCancelSelection === 'function') await onCancelSelection(me);
+    const id=String(me?.id ?? '');
+    if (!id || savingId) return;
+    try {
+      setSavingId(id);
+      if (typeof onCancelSelection === 'function') await onCancelSelection(me);
+      setDraftById(prev=>({...prev,[id]:''}));
+    } catch(e) {
+      console.warn('[HiddenEventMonitor] 배정취소 실패',e);
+      alert(`배정 취소에 실패했습니다. ${e?.message || e}`);
+    } finally { setSavingId(''); }
+  };
+
+  const showAvoidEditor = () => {
+    setAvoidDraft(normalizeHiddenForbiddenPairs(cfg.hiddenForbiddenPairs,safeParticipants));
+    setAvoidA(''); setAvoidB(''); setAvoidOpen(true);
+  };
+  const addAvoidPair = () => {
+    if (!avoidA || !avoidB || avoidA===avoidB) { alert('서로 다른 두 참가자를 선택해주세요.'); return; }
+    setAvoidDraft(prev=>normalizeHiddenForbiddenPairs([...prev,{a:avoidA,b:avoidB}],safeParticipants));
+    setAvoidA('');setAvoidB('');
+  };
+  const saveAvoidPairs = async () => {
+    if (avoidBusy) return;
+    try {
+      setAvoidBusy(true);
+      if (typeof onSaveForbiddenPairs !== 'function') throw new Error('저장 함수가 없습니다.');
+      const saved=await onSaveForbiddenPairs(avoidDraft);
+      if (saved===false) return;
+      setAvoidOpen(false);
+      alert('히든 금지-페어 설정이 저장되었습니다.');
+    } catch(e) {
+      console.warn('[HiddenEventMonitor] 금지페어 저장 실패',e);
+      alert(`금지-페어 설정 저장 실패: ${e?.message || e}`);
+    } finally { setAvoidBusy(false); }
   };
 
   const renderUnregistered = () => (
@@ -247,25 +292,19 @@ export default function HiddenEventMonitor({
               </div>
             </div>
 
-            {partner ? (
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button type="button" style={dangerStyle} onClick={() => cancelOne(p)}>취소</button>
-              </div>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
-                <select
-                  value={draftById?.[pid] || ''}
-                  onChange={(e) => setDraftById((prev) => ({ ...(prev || {}), [pid]: e.target.value }))}
-                  style={selectStyle}
-                >
-                  <option value="">상대 선택</option>
-                  {candidates.map((c) => (
-                    <option key={`hidden-candidate-${pid}-${c.id}`} value={c.id}>{getName(c)}</option>
-                  ))}
-                </select>
-                <button type="button" style={primaryStyle} onClick={() => assignOne(p)} disabled={!draftById?.[pid]}>배정</button>
-              </div>
-            )}
+            <div style={{ display:'grid',gridTemplateColumns:'minmax(0,1fr) auto auto',gap:6,alignItems:'center' }}>
+              <select value={draftById?.[pid] || ''}
+                disabled={!!savingId}
+                onChange={e=>setDraftById(prev=>({...prev,[pid]:e.target.value}))}
+                style={selectStyle}>
+                <option value="">{partner?'다른 팀원 선택':'상대 선택'}</option>
+                {candidates.map(c=><option key={`hidden-candidate-${pid}-${c.id}`} value={c.id}>{getName(c)}</option>)}
+              </select>
+              <button type="button" style={primaryStyle} onClick={()=>assignOne(p)} disabled={!!savingId || !draftById?.[pid]}>
+                {savingId===pid?'저장중':(partner?'변경':'배정')}
+              </button>
+              <button type="button" style={dangerStyle} onClick={()=>cancelOne(p)} disabled={!!savingId || !partner}>취소</button>
+            </div>
           </div>
         );
       })}
@@ -325,6 +364,9 @@ export default function HiddenEventMonitor({
           <button type="button" style={editMode ? primaryStyle : btnStyle} onClick={() => setEditMode((prev) => !prev)}>
             수정
           </button>
+          {cfg.mode === 'fourball' && (
+            <button type="button" style={btnStyle} onClick={showAvoidEditor}>금지-페어</button>
+          )}
           {cfg.mode === 'fourball' && cfg.fourballMode !== 'select' && (
             <button type="button" style={primaryStyle} onClick={onAssignFourball}>포볼 무작위 배정</button>
           )}
@@ -356,6 +398,52 @@ export default function HiddenEventMonitor({
             </button>
           )}
         </div>
+
+        {avoidOpen && (
+          <div style={{...overlayStyle,zIndex:10002}} onClick={()=>{if(!avoidBusy)setAvoidOpen(false);}}>
+            <div style={{...panelStyle,maxWidth:380,maxHeight:'80dvh'}} onClick={e=>e.stopPropagation()}>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
+                <strong style={{color:'#16376c'}}>히든 금지-페어 설정</strong>
+                <button type="button" style={btnStyle} disabled={avoidBusy} onClick={()=>setAvoidOpen(false)}>닫기</button>
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) 10px minmax(0,1fr) auto',gap:5,alignItems:'center'}}>
+                <select style={selectStyle} value={avoidA} onChange={e=>setAvoidA(e.target.value)}>
+                  <option value="">참가자 A</option>
+                  {safeParticipants.map(p=><option key={`avoid-a-${p.id}`} value={p.id}>{getGroupNo(p)}조 · {getName(p)}</option>)}
+                </select>
+                <span>–</span>
+                <select style={selectStyle} value={avoidB} onChange={e=>setAvoidB(e.target.value)}>
+                  <option value="">참가자 B</option>
+                  {safeParticipants.filter(p=>String(p.id)!==avoidA).map(p=><option key={`avoid-b-${p.id}`} value={p.id}>{getGroupNo(p)}조 · {getName(p)}</option>)}
+                </select>
+                <button type="button" style={btnStyle} onClick={addAvoidPair}>추가</button>
+              </div>
+              <div style={{fontWeight:900,fontSize:12,margin:'14px 0 8px'}}>금지-페어 ({avoidDraft.length}건)</div>
+              <div style={{maxHeight:250,overflowY:'auto',border:'1px solid #e5eaf2',borderRadius:9}}>
+                {avoidDraft.length===0 && <div style={{padding:16,color:'#667085',fontSize:12,textAlign:'center'}}>등록된 페어가 없습니다.</div>}
+                {avoidDraft.slice().sort((x,y)=>{
+                  const groupKey=(pair)=>{
+                    const groups=[pair.a,pair.b].map(id=>getGroupNo(safeParticipants.find(p=>String(p.id)===id))).sort((a,b)=>a-b);
+                    return `${String(groups[0]).padStart(3,'0')}-${String(groups[1]).padStart(3,'0')}`;
+                  };
+                  return groupKey(x).localeCompare(groupKey(y)) || `${x.a}-${x.b}`.localeCompare(`${y.a}-${y.b}`);
+                }).map((pair,i)=>{
+                  const people=[pair.a,pair.b].map(id=>safeParticipants.find(p=>String(p.id)===id))
+                    .sort((a,b)=>getGroupNo(a)-getGroupNo(b) || getName(a).localeCompare(getName(b),'ko'));
+                  const [a,b]=people;
+                  return <div key={`${pair.a}-${pair.b}`} style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:5,padding:'7px 8px',borderBottom:'1px solid #eef2f7'}}>
+                    <span style={{fontSize:11}}>{i+1}. {getGroupNo(a)}조 {getName(a)} ↔ {getGroupNo(b)}조 {getName(b)}</span>
+                    <button type="button" style={{...dangerStyle,padding:'4px 7px'}} onClick={()=>setAvoidDraft(prev=>prev.filter(x=>x!==pair))}>삭제</button>
+                  </div>;
+                })}
+              </div>
+              <div style={{display:'flex',gap:8,marginTop:12}}>
+                <button type="button" style={{...btnStyle,flex:1}} disabled={avoidBusy} onClick={()=>setAvoidOpen(false)}>취소</button>
+                <button type="button" style={{...primaryStyle,flex:1,background:'#2563eb',color:'#fff'}} disabled={avoidBusy} onClick={saveAvoidPairs}>{avoidBusy?'저장중...':'저장'}</button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {showUnregistered && renderUnregistered()}
 

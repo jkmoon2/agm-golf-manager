@@ -55,6 +55,8 @@ export function defaultHiddenEventParams() {
     targetLimitMode: 'unlimited',
     targetLimits: {},
     handicapOverrides: {},
+    // 히든이벤트 전용: 같은 2인팀이 되면 안 되는 참가자 페어 (STEP4 방조정과 별개)
+    hiddenForbiddenPairs: [],
   };
 }
 
@@ -212,6 +214,31 @@ export function normalizeHiddenPairGroups(raw) {
   return { A, B };
 }
 
+// Firestore 배열 안의 배열을 사용하지 않고 {a,b} 객체 배열로 저장합니다.
+export function normalizeHiddenForbiddenPairs(raw, participants = null) {
+  const ids = Array.isArray(participants) ? new Set(participants.map(p => String(p?.id ?? ''))) : null;
+  const used = new Set();
+  return (Array.isArray(raw) ? raw : []).reduce((out, item) => {
+    const a = String(Array.isArray(item) ? item[0] : (item?.a ?? item?.id1 ?? '')).trim();
+    const b = String(Array.isArray(item) ? item[1] : (item?.b ?? item?.id2 ?? '')).trim();
+    if (!a || !b || a === b || (ids && (!ids.has(a) || !ids.has(b)))) return out;
+    const [first, second] = [a,b].sort();
+    const key = JSON.stringify([first, second]);
+    if (used.has(key)) return out;
+    used.add(key);
+    out.push({ a:first, b:second });
+    return out;
+  }, []);
+}
+
+export function isHiddenForbiddenPair(params, firstId, secondId) {
+  const a = String(firstId ?? '');
+  const b = String(secondId ?? '');
+  if (!a || !b) return false;
+  return normalizeHiddenForbiddenPairs(params?.hiddenForbiddenPairs).some(p =>
+    (p.a === a && p.b === b) || (p.a === b && p.b === a));
+}
+
 export function normalizeHiddenEventParams(raw) {
   const base = defaultHiddenEventParams();
   const src = (raw && typeof raw === 'object') ? raw : {};
@@ -264,6 +291,7 @@ export function normalizeHiddenEventParams(raw) {
     targetLimitMode: (src.targetLimitMode === 'personal' || src.limitMode === 'personal') ? 'personal' : 'unlimited',
     targetLimits: normalizeHiddenTargetLimits(src.targetLimits || src.receiveLimits || src.targetReceiveLimits),
     handicapOverrides: normalizeHiddenHandicapOverrides(src.handicapOverrides),
+    hiddenForbiddenPairs: normalizeHiddenForbiddenPairs(src.hiddenForbiddenPairs),
   };
 }
 
@@ -423,6 +451,45 @@ export function assignHiddenFourballPairs(participants = [], params = {}, existi
   const pairs = {};
   const paired = new Set();
   const normalizedExisting = normalizeHiddenFourballPairs(existingPairs);
+  const forbidden = normalizeHiddenForbiddenPairs(cfg.hiddenForbiddenPairs);
+  // 금지 페어가 있을 때는 탐욕적 1팀 선택 대신 전체 매칭 가능성을 검사합니다.
+  // 이미 확정된 팀도 반드시 금지 조건을 만족해야 합니다.
+  if (forbidden.length) {
+    const eligible = safeParticipants.filter(p => ['A', 'B'].includes(sideOf(p)));
+    const fixed = {};
+    const occupied = new Set();
+    Object.entries(normalizedExisting).forEach(([aId,bId]) => {
+      if (occupied.has(aId) || occupied.has(bId)) return;
+      const a=byId.get(aId), b=byId.get(bId);
+      if (!a || !b || sideOf(a)===sideOf(b) || !sideOf(a) || !sideOf(b)) return;
+      if (isHiddenForbiddenPair(cfg,aId,bId)) throw new Error('hidden-forbidden-existing-pair');
+      fixed[aId]=bId; fixed[bId]=aId;
+      occupied.add(aId); occupied.add(bId);
+    });
+    const left=shuffle(eligible.filter(p=>sideOf(p)==='A' && !occupied.has(String(p.id))));
+    const right=shuffle(eligible.filter(p=>sideOf(p)==='B' && !occupied.has(String(p.id))));
+    const matchRight=new Map();
+    const visit=(leftPerson, seen) => {
+      const aid=String(leftPerson.id);
+      const options=shuffle(right.filter(p=>!isHiddenForbiddenPair(cfg,aid,String(p.id))));
+      // 최근 팀원과의 재매칭은 가능한 범위에서만 우선 회피 (강제 금지 아님)
+      options.sort((a,b)=>Number(isAvoidedPair(avoidPairs,aid,String(a.id)))-Number(isAvoidedPair(avoidPairs,aid,String(b.id))));
+      for (const p of options) {
+        const bid=String(p.id);
+        if(seen.has(bid)) continue;
+        seen.add(bid);
+        const previous=matchRight.get(bid);
+        if (!previous || visit(previous,seen)) { matchRight.set(bid,leftPerson); return true; }
+      }
+      return false;
+    };
+    for(const p of left) {
+      if(!visit(p,new Set())) throw new Error('hidden-forbidden-no-complete-match');
+    }
+    if(left.length !== right.length) throw new Error('hidden-forbidden-unbalanced-groups');
+    matchRight.forEach((p,bid)=>{ const aid=String(p.id); fixed[aid]=bid; fixed[bid]=aid; });
+    return fixed;
+  }
   Object.entries(normalizedExisting).forEach(([aId, bId]) => {
     const aKey = String(aId || '');
     const bKey = String(bId || '');
