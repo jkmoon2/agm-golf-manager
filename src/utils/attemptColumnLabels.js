@@ -17,6 +17,16 @@ export function isFitAttemptColumns(event) {
 // 고정폭(기존) 대비 긴 한글/영문 제목만 폭을 늘립니다. 길이에 따라 계산하므로 모바일에서도 일정합니다.
 export function getFitAttemptColumnWidth(title) {
   const text = String(title || '');
-  const estimated = [...text].reduce((sum, ch) => sum + (/[^\x00-\x7F]/.test(ch) ? 13 : 8), 0);
+  const estimated = Math.max(0, ...text.split(/\r?\n/).map(line => [...line].reduce((sum, ch) => sum + (/[^\x00-\x7F]/.test(ch) ? 13 : 8), 0)));
   return Math.max(65, Math.min(320, estimated + 24));
+}
+
+// 운영자가 직접 지정한 px 폭. 신규 설정이 없는 과거 이벤트는 기존 고정폭입니다.
+export function isManualAttemptColumns(event) {
+  return isCustomAttemptLabels(event) && event?.params?.attemptColumnWidth === 'manual';
+}
+
+export function getManualAttemptColumnWidth(event, index) {
+  const raw = Number(event?.params?.attemptColumnWidths?.[index]);
+  return Number.isFinite(raw) && raw >= 65 ? Math.max(65, Math.min(320, Math.round(raw))) : 90;
 }

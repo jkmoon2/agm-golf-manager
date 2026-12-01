@@ -51,45 +51,73 @@ function AccumulateColumnTitleEditor({ attempts, params, onChange }) {
   const [expanded, setExpanded] = useState(false);
   const count = Math.max(2, Math.min(20, Number(attempts) || 4));
   const titles = Array.isArray(params?.attemptTitles) ? params.attemptTitles : [];
-  const fit = params?.attemptColumnWidth === 'fit';
+  const widths = Array.isArray(params?.attemptColumnWidths) ? params.attemptColumnWidths : [];
+  const widthMode = ['fit', 'manual'].includes(params?.attemptColumnWidth) ? params.attemptColumnWidth : 'fixed';
   const setTitle = (index, text) => {
     const next = Array.from({length:count}, (_,i) => String(titles[i] ?? ''));
-    next[index] = text.slice(0, 30);
+    next[index] = text.replace(/\r\n?/g, '\n').split('\n').slice(0, 2).join('\n').slice(0, 60);
     onChange({ ...params, attemptTitles: next });
   };
+  const setWidth = (index, value) => {
+    const next = Array.from({length:count}, (_,i) => {
+      const n = Number(widths[i]);
+      return Number.isFinite(n) && n >= 65 ? n : 90;
+    });
+    // 숫자를 지우고 다시 입력할 수 있도록 편집 도중의 공백도 허용합니다.
+    next[index] = value;
+    onChange({ ...params, attemptColumnWidths: next });
+  };
+  const widthButton = (label, mode) => (
+    <button key={mode} type="button" onClick={() => { if (mode === 'manual') setExpanded(true); onChange({...params, attemptColumnWidth: mode}); }}
+      aria-pressed={widthMode === mode}
+      style={{fontSize:11, border:`1px solid ${widthMode===mode?'#93b9ff':'#cbd5e1'}`, borderRadius:6, padding:'5px 7px', background:widthMode===mode?'#eaf2ff':'#fff', color:widthMode===mode?'#1d4ed8':'#334155', whiteSpace:'nowrap', fontWeight:widthMode===mode?700:400}}>
+      {label}
+    </button>
+  );
   return (
     <div style={{border:'1px solid #e2e8f0', borderRadius:9, padding:10, margin:'8px 0', minWidth:0}}>
-      <div style={{display:'flex', gap:6, alignItems:'center', justifyContent:'space-between'}}>
+      <div style={{display:'flex', gap:6, alignItems:'center', justifyContent:'space-between', flexWrap:'wrap'}}>
         <strong style={{fontSize:13}}>입력칸 타이틀</strong>
-        <div style={{display:'flex', gap:5}}>
-          <button type="button" onClick={() => onChange({...params, attemptColumnWidth: fit ? 'fixed' : 'fit'})}
-            style={{fontSize:12, border:'1px solid #a9c5f8', borderRadius:6, padding:'5px 8px', background:fit?'#eaf2ff':'#fff', color:'#1d4ed8'}}>
-            {fit ? '글자맞춤 ON' : '고정폭'}
-          </button>
-          <button type="button" onClick={() => setExpanded(v => !v)}
-            style={{fontSize:12, border:'1px solid #d1d5db', borderRadius:6, padding:'5px 8px', background:'#fff'}}>
-            타이틀 수정 {expanded ? '▲' : '▼'}
-          </button>
-        </div>
+        <button type="button" onClick={() => setExpanded(v => !v)}
+          style={{fontSize:12, border:'1px solid #d1d5db', borderRadius:6, padding:'5px 8px', background:'#fff'}}>
+          타이틀 수정 {expanded ? '▲' : '▼'}
+        </button>
+      </div>
+      <div style={{display:'flex', gap:4, flexWrap:'wrap', marginTop:8}}>
+        {widthButton('고정폭', 'fixed')}
+        {widthButton('글자맞춤', 'fit')}
+        {widthButton('폭(수정)', 'manual')}
       </div>
       {expanded && (
-        <div style={{marginTop:10, maxHeight:220, overflowY:'auto', WebkitOverflowScrolling:'touch'}}>
+        <div style={{marginTop:10, maxHeight:260, overflowY:'auto', WebkitOverflowScrolling:'touch'}}>
           {Array.from({length:count}, (_,i) => (
-            <label key={i} style={{display:'flex', gap:8, alignItems:'center', marginBottom:6, fontSize:12}}>
-              <span style={{width:49, flexShrink:0}}>입력{i+1}</span>
-              <input type="text" maxLength={30} value={titles[i] ?? ''} placeholder={`입력${i+1}`}
+            <label key={i} style={{display:'flex', gap:6, alignItems:'center', marginBottom:7, fontSize:12}}>
+              <span style={{width:43, flexShrink:0}}>입력{i+1}</span>
+              <textarea rows={2} maxLength={60} value={titles[i] ?? ''} placeholder={`입력${i+1}`}
                 onChange={e => setTitle(i, e.target.value)}
-                style={{minWidth:0, flex:1, height:32, padding:'4px 8px', border:'1px solid #cbd5e1', borderRadius:6}} />
+                onFocus={e => { e.currentTarget.style.borderColor='#2563eb'; e.currentTarget.style.boxShadow='0 0 0 2px rgba(37,99,235,.15)'; }}
+                onBlur={e => { e.currentTarget.style.borderColor='#cbd5e1'; e.currentTarget.style.boxShadow='none'; }}
+                style={{minWidth:0, flex:1, minHeight:48, resize:'vertical', padding:'5px 8px', border:'1px solid #cbd5e1', borderRadius:6, outline:'none', fontFamily:'inherit', fontSize:12, lineHeight:1.5, boxSizing:'border-box'}} />
+              {widthMode === 'manual' && (
+                <div style={{display:'flex', alignItems:'center', gap:3, flexShrink:0}}>
+                  <input type="number" min="65" max="320" step="5" aria-label={`입력${i+1} 너비(px)`}
+                    value={widths[i] ?? 90}
+                    onChange={e => setWidth(i,e.target.value)}
+                    onBlur={e => { const n = Number(e.target.value); setWidth(i, String(e.target.value.trim() === '' || !Number.isFinite(n) ? 90 : Math.max(65, Math.min(320, Math.round(n))))); }}
+                    style={{width:51, height:32, padding:'3px', border:'1px solid #cbd5e1', borderRadius:6, fontSize:12, boxSizing:'border-box', textAlign:'center'}} />
+                  <span style={{fontSize:11, color:'#64748b'}}>px</span>
+                </div>
+              )}
             </label>
           ))}
           <button type="button" onClick={() => onChange({...params, attemptTitles: []})}
             style={{fontSize:12, padding:'5px 10px', border:'1px solid #cbd5e1', background:'#fff', borderRadius:6}}>타이틀 기본값</button>
+          {widthMode === 'manual' && <div style={{fontSize:11, color:'#64748b', marginTop:6}}>칸 폭: 각 입력칸 65~320px. 입력란을 비우면 90px로 복원됩니다.</div>}
         </div>
       )}
     </div>
   );
 }
-
 
 // 참가자 객체에서 '조' 값을 폭넓게 추출(팀 계산용)
 function getPairNo(p){
