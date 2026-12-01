@@ -103,8 +103,9 @@ function AccumulateColumnTitleEditor({ attempts, params, onChange }) {
                   <input type="number" min="65" max="320" step="5" aria-label={`입력${i+1} 너비(px)`}
                     value={widths[i] ?? 90}
                     onChange={e => setWidth(i,e.target.value)}
-                    onBlur={e => { const n = Number(e.target.value); setWidth(i, String(e.target.value.trim() === '' || !Number.isFinite(n) ? 90 : Math.max(65, Math.min(320, Math.round(n))))); }}
-                    style={{width:51, height:32, padding:'3px', border:'1px solid #cbd5e1', borderRadius:6, fontSize:12, boxSizing:'border-box', textAlign:'center'}} />
+                    onFocus={e => { e.currentTarget.style.borderColor='#2563eb'; e.currentTarget.style.boxShadow='0 0 0 2px rgba(37,99,235,.15)'; }}
+                    onBlur={e => { const n = Number(e.target.value); setWidth(i, String(e.target.value.trim() === '' || !Number.isFinite(n) ? 90 : Math.max(65, Math.min(320, Math.round(n))))); e.currentTarget.style.borderColor='#cbd5e1'; e.currentTarget.style.boxShadow='none'; }}
+                    style={{width:51, height:32, padding:'3px', border:'1px solid #cbd5e1', borderRadius:6, outline:'none', fontSize:12, boxSizing:'border-box', textAlign:'center'}} />
                   <span style={{fontSize:11, color:'#64748b'}}>px</span>
                 </div>
               )}
@@ -112,7 +113,7 @@ function AccumulateColumnTitleEditor({ attempts, params, onChange }) {
           ))}
           <button type="button" onClick={() => onChange({...params, attemptTitles: []})}
             style={{fontSize:12, padding:'5px 10px', border:'1px solid #cbd5e1', background:'#fff', borderRadius:6}}>타이틀 기본값</button>
-          {widthMode === 'manual' && <div style={{fontSize:11, color:'#64748b', marginTop:6}}>칸 폭: 각 입력칸 65~320px. 입력란을 비우면 90px로 복원됩니다.</div>}
+          {widthMode === 'manual' && <div style={{fontSize:11, color:'#64748b', marginTop:6}}>칸폭(65~320px), 미입력(90px 복원)</div>}
         </div>
       )}
     </div>
