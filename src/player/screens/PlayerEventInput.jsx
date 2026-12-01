@@ -16,7 +16,7 @@ import { getParticipantGroupNo, getPickLineupCandidateIds, getPickLineupConfig, 
 import useEffectivePlayerEventData from '../hooks/useEffectivePlayerEventData';
 import { computeGroupRoomHoleBattle, countParticipantUsageForRow, getBattleCellIds, getBattleSharedInputs, getGroupRoomBattleScoreParticipants, getGroupRoomHoleBattleInputRows, getGroupRoomHoleBattleRows, normalizeGroupRoomHoleBattleParams } from '../../events/groupRoomHoleBattle';
 import { getRankScoreGroupSide, getRankScorePairGroupLabel, normalizeRankScoreDirectPairs, normalizeRankScoreGameParams, normalizeRankScorePairs } from '../../events/rankScoreGame';
-import { computeHiddenEvent, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, getHiddenHandicapAdjustment, getHiddenOpponentId, normalizeHiddenEventParams, normalizeHiddenFourballPairs } from '../../events/hiddenEvent';
+import { assignHiddenFourballPairs, isHiddenForbiddenPair, computeHiddenEvent, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, getHiddenHandicapAdjustment, getHiddenOpponentId, normalizeHiddenEventParams, normalizeHiddenFourballPairs } from '../../events/hiddenEvent';
 import { diagMerge, diagPush } from '../../utils/agmDiag';
 import { getAssignmentPartnerId, getAssignmentRoom } from '../../utils/assignmentCompat';
 import { filterSkillRoomEventParticipants, isSkillRoomEventParticipant } from '../../utils/skillRoom';
@@ -2409,6 +2409,11 @@ export default function PlayerEventInput(){
       }
     }
 
+    if (targetId && hiddenCfg.mode === 'fourball' && isHiddenForbiddenPair(hiddenCfg, meId, targetId)) {
+      alert('금지-페어로 등록된 참가자는 같은 포볼팀이 될 수 없습니다.');
+      return;
+    }
+
     if (targetId && hiddenEventDef?.template === 'hidden-event' && hiddenCfg.mode === 'personal' && !canSelectHiddenTarget(evId, targetId, meId, hiddenCfg)) {
       const target = participantById.get(targetId);
       alert(`${target?.nickname || '해당 참가자'}님은 이미 지정된 지목 가능 횟수가 모두 사용되었습니다.`);
@@ -2473,7 +2478,9 @@ export default function PlayerEventInput(){
       await new Promise((resolve) => setTimeout(resolve, 800));
       let pickedName = '';
       const now = Date.now();
-      const savedInputs = await updateEventInputsTransaction(targetEventId, (freshBase = {}) => {
+      const savedInputs = await updateEventInputsTransaction(targetEventId, (freshBase = {}, freshEvent = {}) => {
+        const latestDef = (Array.isArray(freshEvent.events) ? freshEvent.events : []).find(item => String(item?.id) === String(ev.id));
+        const activeCfg = normalizeHiddenEventParams(latestDef?.params || cfg);
         const next = cloneEventInputs(freshBase || {});
         const freshSlot = { ...(next[ev.id] || {}) };
         const freshPerson = { ...((freshSlot.person && typeof freshSlot.person === 'object') ? freshSlot.person : {}) };
@@ -2490,8 +2497,13 @@ export default function PlayerEventInput(){
         const candidates = (participants || []).filter((p) => {
           const pid = String(p?.id ?? '');
           if (!pid || pid === mineId) return false;
-          if (freshPairs[pid]) return false;
-          return getHiddenFourballSide(p, cfg) === targetSide;
+          if (freshPairs[pid] || isHiddenForbiddenPair(activeCfg,mineId,pid)) return false;
+          if (getHiddenFourballSide(p, activeCfg) !== targetSide) return false;
+          if ((activeCfg.hiddenForbiddenPairs || []).length) {
+            try { assignHiddenFourballPairs(participants,activeCfg,{...freshPairs,[mineId]:pid,[pid]:mineId}); }
+            catch { return false; }
+          }
+          return true;
         });
         if (!candidates.length) {
           throw new Error('no-candidate');
@@ -2629,7 +2641,7 @@ export default function PlayerEventInput(){
       const targetEventId = eventId || ctxId;
       if (!targetEventId) return;
 
-      const buildMergedEventInputs = (baseSource = {}) => {
+      const buildMergedEventInputs = (baseSource = {}, freshEvent = {}) => {
         const base = (baseSource && typeof baseSource === 'object') ? baseSource : {};
         const src  = draft || {};
         const roomPids = new Set(roomMembers.filter(Boolean).map(p=>String(p.id)));
@@ -2709,6 +2721,19 @@ export default function PlayerEventInput(){
             }
           });
 
+          // 히든 직접지목: 저장 순간의 서버 최신 설정으로 금지-페어 재검사.
+          // 실패하면 트랜잭션/폴백 모두 저장하지 않아야 합니다.
+          if (evDef?.template === 'hidden-event') {
+            const latestDef=(Array.isArray(freshEvent?.events)?freshEvent.events:[]).find(e=>String(e?.id)===String(evId));
+            const hCfg=normalizeHiddenEventParams(latestDef?.params || evDef.params);
+            if (hCfg.mode==='fourball' && hCfg.fourballMode==='select') {
+              const selectorId=String(selfParticipant?.id ?? selfParticipantId ?? '');
+              const targetId=getHiddenOpponentId(mPerson[selectorId]);
+              if (selectorId && targetId && isHiddenForbiddenPair(hCfg,selectorId,targetId)) {
+                throw new Error('hidden-forbidden-direct-selection');
+              }
+            }
+          }
           mSlot.person = mPerson;
           if (slot?.shared && typeof slot.shared === 'object') {
             const clonedShared = JSON.parse(JSON.stringify(slot.shared));
@@ -2778,9 +2803,9 @@ export default function PlayerEventInput(){
       let merged = {};
       try {
         if (typeof updateEventInputsTransaction === 'function') {
-          merged = await updateEventInputsTransaction(targetEventId, (freshBase = {}) => {
+          merged = await updateEventInputsTransaction(targetEventId, (freshBase = {}, freshEvent = {}) => {
             try { diagPush('timeline', { type: 'playerEventInput.saveDraft:freshBase', eventId: targetEventId, base: summarizeEventInputsForDiag(freshBase || {}) }); } catch {}
-            return buildMergedEventInputs(freshBase || {});
+            return buildMergedEventInputs(freshBase || {}, freshEvent);
           }, { updatedBy: auth?.currentUser?.uid || 'player' }) || {};
         } else {
           await runTransaction(db, async (tx) => {
@@ -2790,7 +2815,7 @@ export default function PlayerEventInput(){
               ? snap.data().eventInputs
               : {};
             try { diagPush('timeline', { type: 'playerEventInput.saveDraft:freshBase', eventId: targetEventId, base: summarizeEventInputsForDiag(freshBase) }); } catch {}
-            merged = buildMergedEventInputs(freshBase);
+            merged = buildMergedEventInputs(freshBase, snap.data() || {});
             tx.update(ref, {
               eventInputs: merged,
               inputsUpdatedAt: serverTimestamp(),
@@ -2799,9 +2824,11 @@ export default function PlayerEventInput(){
           });
         }
       } catch (txErr) {
+        // 의도적으로 거절한 금지-페어 제약을 직접 쓰기 폴백으로 우회하지 않습니다.
+        if (String(txErr?.message || '').startsWith('hidden-forbidden')) throw txErr;
         console.warn('[PlayerEventInput] eventInputs transaction failed; fallback to direct update:', txErr);
         try { diagPush('timeline', { type: 'playerEventInput.saveDraft:txFallback', eventId: targetEventId, error: String(txErr?.message || txErr || '') }); } catch {}
-        merged = buildMergedEventInputs(inputsByEventServer || {});
+        merged = buildMergedEventInputs(inputsByEventServer || {}, eventData || {});
         if (typeof updateEventImmediate === 'function') {
           await updateEventImmediate({ eventInputs: merged, inputsUpdatedAt: serverTimestamp(), updatedAt: serverTimestamp() }, false);
         } else {
@@ -2844,7 +2871,9 @@ export default function PlayerEventInput(){
     }catch(e){
       console.error('saveDraft error', e);
       try { diagPush('timeline', { type: 'playerEventInput.saveDraft:fail', eventId: activeEventStorageId || '', error: String(e?.message || e || '') }); } catch {}
-      alert('저장 중 오류가 발생했습니다.');
+      alert(String(e?.message || '').startsWith('hidden-forbidden')
+        ? '금지-페어로 지정된 참가자는 같은 포볼팀으로 저장할 수 없습니다.'
+        : '저장 중 오류가 발생했습니다.');
     }
   };
 
@@ -3174,11 +3203,13 @@ export default function PlayerEventInput(){
               const hasHiddenPairCandidates = isSelfFourball && hiddenDirectGroupReady && mine && !!mineSide && canUseSelfPickButton && !minePairId && !hiddenLocked && (participants || []).some((p) => {
                 const pid = String(p?.id ?? '');
                 if (!pid || pid === String(mine.id)) return false;
-                if (pairs[pid]) return false;
+                if (pairs[pid] || isHiddenForbiddenPair(hiddenCfg,String(mine.id),pid)) return false;
                 const side = getHiddenFourballSide(p, hiddenCfg);
                 return side && side !== mineSide;
               });
-              const hiddenSelectPartnerCandidates = isSelectFourball ? getHiddenFourballSelectCandidates(pairs, minePairId) : [];
+              const hiddenSelectPartnerCandidates = isSelectFourball
+                ? getHiddenFourballSelectCandidates(pairs, minePairId).filter(p=>!isHiddenForbiddenPair(hiddenCfg,mineId,String(p?.id ?? '')))
+                : [];
               const directFocusKey = `${ev.id}:hidden-fourball-select`;
               const hiddenSelectionDirty = isHiddenSelectionDirtyForEvent(ev.id);
               const hiddenSelectionSaved = hasHiddenSavedSelectionForEvent(ev.id);

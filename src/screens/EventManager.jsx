@@ -8,7 +8,7 @@
 import React, { useContext, useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { EventContext } from '../contexts/EventContext';
 import { db } from '../firebase';
-import { doc, getDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, getDocs, deleteDoc, runTransaction } from 'firebase/firestore';
 import { broadcastEventSync } from '../utils/crossTabEventSync';
 import { diagMerge, diagPush } from '../utils/agmDiag';
 import { filterSkillRoomEventParticipants } from '../utils/skillRoom';
@@ -40,7 +40,7 @@ import { computeBingo, defaultBingoParams, normalizeBingoBoardCellCount, normali
 import { defaultGroupRoomHoleBattleParams, normalizeBattleType, normalizeGroupRoomHoleBattleParams } from '../events/groupRoomHoleBattle';
 import { getPickLineupConfig, getPickLineupRequiredCount } from '../events/pickLineup';
 import { computeRankScoreGame, getRankScoreGameMetaText, getRankScoreGameTarget, getRankScoreGroupSide, normalizeRankScoreDirectPairs, normalizeRankScoreGameParams, normalizeRankScorePairs } from '../events/rankScoreGame';
-import { assignHiddenFourballPairs, computeHiddenEvent, getHiddenEventMetaText, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenPersonalPoints } from '../events/hiddenEvent';
+import { assignHiddenFourballPairs, computeHiddenEvent, getHiddenEventMetaText, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenForbiddenPairs, isHiddenForbiddenPair, normalizeHiddenPersonalPoints } from '../events/hiddenEvent';
 
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -1938,67 +1938,74 @@ if (editForm?.template === 'group-battle') {
     try { broadcastEventSync(eventId, { reason }); } catch {}
   };
 
+  // 운영자 강제 변경: 화면 캐시를 이용해 전체 eventInputs를 덮어쓰지 않고
+  // 트랜잭션의 서버 최신 슬롯에서 기존 양쪽 팀원을 정리한 뒤 새 팀을 확정합니다.
   const assignHiddenSelection = async (me, partner) => {
     if (!hiddenMonitorEvent || !me || !partner) return;
+    if (!ensureEventWriteReady('히든 이벤트 강제 배정')) return;
     const params = normalizeHiddenEventParams(hiddenMonitorEvent.params);
     const meId = String(me.id ?? '');
     const partnerId = String(partner.id ?? '');
     if (!meId || !partnerId || meId === partnerId) return;
-
     if (params.mode === 'personal') {
-      const sameGroupOnly = !!(params.sameGroupOnly || params.sameGroupTargetOnly || params.sameGroupTargetsOnly || params.onlySameGroup || params.targetScope === 'sameGroup');
-      if (sameGroupOnly && getPreviewGroupNo(me) !== getPreviewGroupNo(partner)) {
-        alert('현재 설정에서는 같은 조 참가자만 지목할 수 있습니다.');
-        return;
+      const onlySame = params.sameGroupOnly || params.targetScope === 'sameGroup';
+      if (onlySame && getPreviewGroupNo(me) !== getPreviewGroupNo(partner)) throw new Error('같은 조 참가자만 지목할 수 있습니다.');
+    }
+    if (params.mode === 'fourball') {
+      if (isHiddenForbiddenPair(params, meId, partnerId)) throw new Error('금지-페어로 설정된 두 참가자는 같은 팀이 될 수 없습니다.');
+      if (params.fourballMode === 'select' && params.excludeSameGroupTargets !== false && getPreviewGroupNo(me) === getPreviewGroupNo(partner)) {
+        throw new Error('현재 설정에서는 같은 조 참가자를 선택할 수 없습니다.');
+      }
+      if (params.fourballMode !== 'select') {
+        const a = getHiddenFourballSide(me, params), b = getHiddenFourballSide(partner, params);
+        if (!a || !b || a === b) throw new Error('A/B 그룹이 서로 다른 참가자만 배정할 수 있습니다.');
       }
     }
-    if (params.mode === 'fourball' && params.fourballMode === 'select' && params.excludeSameGroupTargets !== false && getPreviewGroupNo(me) === getPreviewGroupNo(partner)) {
-      alert('현재 설정에서는 같은 조 참가자를 선택할 수 없습니다.');
-      return;
-    }
-    if (params.mode === 'fourball' && params.fourballMode !== 'select') {
-      const meSide = getHiddenFourballSide(me, params);
-      const partnerSide = getHiddenFourballSide(partner, params);
-      if (!meSide || !partnerSide || meSide === partnerSide) {
-        alert('포볼 배정은 A/B그룹이 서로 다른 참가자끼리만 가능합니다.');
-        return;
+    const now=Date.now();
+    const buildNext = (freshBase={},freshEvent={}) => {
+      const liveDef=(Array.isArray(freshEvent.events)?freshEvent.events:[]).find(e=>String(e?.id)===String(hiddenMonitorEvent.id));
+      const liveParams=normalizeHiddenEventParams(liveDef?.params || params);
+      if(liveParams.mode==='fourball' && isHiddenForbiddenPair(liveParams,meId,partnerId)) {
+        throw new Error('금지-페어로 설정된 두 참가자는 같은 팀이 될 수 없습니다.');
       }
-    }
-
-    const currentSlot = (inputsAll && typeof inputsAll === 'object') ? (inputsAll[hiddenMonitorEvent.id] || {}) : {};
-    const slot = { ...(currentSlot || {}) };
-    const now = Date.now();
-
-    if (params.mode === 'personal' || (params.mode === 'fourball' && (params.fourballMode === 'select' || params.fourballMode === 'self'))) {
-      const person = { ...(slot.person || {}) };
-      person[meId] = { ...((person && person[meId]) || {}), opponentId: partnerId, selectedAt: now, assignedBy: 'admin' };
-      if (params.mode === 'fourball' && params.fourballMode === 'self') {
-        // 참가자 버튼 무작위 방식은 실제 포볼팀이므로 상대방이 이미 다른 팀이면 정리합니다.
-        Object.entries(person).forEach(([pid, rec]) => {
-          if (pid !== meId && getMonitorOpponentId(rec) === partnerId) delete person[pid];
+      const all={...(freshBase || {})};
+      const slot={...(all[hiddenMonitorEvent.id] || {})};
+      const person={...(slot.person || {})};
+      const shared={...(slot.shared || {})};
+      if (params.mode === 'personal' || (params.mode === 'fourball' && params.fourballMode === 'select')) {
+        person[meId] = {...(person[meId] || {}),opponentId:partnerId,selectedAt:now,assignedBy:'admin'};
+        slot.person=person;
+      } else {
+        // self 모드는 person/shared 양쪽에 기록되므로 두 경로를 동시에 정리해야 함.
+        const pairs=normalizeHiddenFourballPairs({
+          ...normalizeHiddenFourballPairs(shared.hiddenFourballPairs || shared.pairs || {}),
+          ...(params.fourballMode==='self' ? getHiddenFourballPairsFromPerson(person) : {}),
         });
-        const sharedPairs = normalizeHiddenFourballPairs(slot?.shared?.hiddenFourballPairs || slot?.shared?.pairs || {});
-        [meId, partnerId].forEach((pid) => {
-          const prev = sharedPairs[pid];
-          if (prev != null) delete sharedPairs[String(prev)];
-          delete sharedPairs[pid];
+        const affected=new Set([meId,partnerId]);
+        [meId,partnerId].forEach(pid=>{if(pairs[pid]) affected.add(String(pairs[pid]));});
+        Object.entries({...pairs}).forEach(([pid,bid])=>{
+          if(affected.has(pid)||affected.has(String(bid))) delete pairs[pid];
         });
-        slot.shared = { ...(slot.shared || {}), hiddenFourballPairs: sharedPairs, assignedAt: now, assignedMode: 'admin-edit' };
+        if (params.fourballMode === 'self') {
+          Object.entries({...person}).forEach(([pid,rec])=>{
+            const bid=getMonitorOpponentId(rec);
+            if(affected.has(pid)||affected.has(String(bid))) delete person[pid];
+          });
+          person[meId]={opponentId:partnerId,selectedAt:now,assignedBy:'admin'};
+          person[partnerId]={opponentId:meId,selectedAt:now,assignedBy:'admin'};
+          slot.person=person;
+        }
+        pairs[meId]=partnerId; pairs[partnerId]=meId;
+        slot.shared={...shared,hiddenFourballPairs:pairs,assignedAt:now,assignedMode:'admin-edit'};
       }
-      slot.person = person;
-    } else if (params.mode === 'fourball') {
-      const pairs = normalizeHiddenFourballPairs(slot?.shared?.hiddenFourballPairs || slot?.shared?.pairs || {});
-      [meId, partnerId].forEach((pid) => {
-        const prev = pairs[pid];
-        if (prev != null) delete pairs[String(prev)];
-        delete pairs[pid];
-      });
-      pairs[meId] = partnerId;
-      pairs[partnerId] = meId;
-      slot.shared = { ...(slot.shared || {}), hiddenFourballPairs: pairs, assignedAt: now, assignedMode: 'admin-edit' };
+      all[hiddenMonitorEvent.id]=slot;
+      return all;
+    };
+    if (typeof updateEventInputsTransaction === 'function') await updateEventInputsTransaction(eventId,buildNext);
+    else {
+      await saveHiddenMonitorInputs(hiddenMonitorEvent,buildNext(inputsAll)[hiddenMonitorEvent.id],'hiddenSelectionAssign');
     }
-
-    await saveHiddenMonitorInputs(hiddenMonitorEvent, slot, 'hiddenSelectionAssign');
+    try { broadcastEventSync(eventId,{reason:'hiddenSelectionAssign'}); } catch {}
   };
 
   const cancelHiddenSelection = async (me) => {
@@ -2065,6 +2072,38 @@ if (editForm?.template === 'group-battle') {
       await safeUpdateEventImmediate({ eventInputs: all, inputsUpdatedAt: now }, false, '이벤트 입력 저장');
     }
     try { broadcastEventSync(eventId, { reason: 'hiddenSelectionCancel' }); } catch {}
+  };
+
+  // 금지-페어 편집과 참가자 지목이 동시에 발생해도 위반하는 팀이 만들어지지 않도록
+  // 서버 최신 이벤트 설정 및 팀 배정을 한 트랜잭션 안에서 확인 후 저장합니다.
+  const saveHiddenForbiddenPairs = async (list) => {
+    if (!hiddenMonitorEvent || !ensureEventWriteReady('히든 금지-페어 저장')) return false;
+    const pairs=normalizeHiddenForbiddenPairs(list,participants);
+    const evId=hiddenMonitorEvent.id;
+    await runTransaction(db,async(tx)=>{
+      const ref=doc(db,'events',eventId);
+      const snap=await tx.get(ref);
+      if(!snap.exists()) throw new Error('대회 문서가 존재하지 않습니다.');
+      const live=snap.data() || {};
+      const eventList=Array.isArray(live.events)?live.events:[];
+      const def=eventList.find(e=>String(e?.id)===String(evId));
+      if(!def) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
+      const liveParticipants=Array.isArray(live.participants)?live.participants:participants;
+      const validPairs=normalizeHiddenForbiddenPairs(pairs,liveParticipants);
+      const slot=live.eventInputs?.[evId] || {};
+      const assigned=computeHiddenEvent(def,liveParticipants,slot,{roomNames}).pairMap || {};
+      const conflict=validPairs.find(({a,b})=>String(assigned[a] || '')===b || String(assigned[b] || '')===a);
+      if(conflict){
+        const name=(id)=>liveParticipants.find(p=>String(p?.id ?? '')===id)?.nickname || id;
+        throw new Error(`현재 배정된 ${name(conflict.a)}님과 ${name(conflict.b)}님이 금지-페어에 포함됩니다. 먼저 해당 팀을 취소해주세요.`);
+      }
+      const nextEvents=eventList.map(e=>String(e?.id)===String(evId)
+        ? normalizeEventForSave({...e,params:{...(e.params||{}),hiddenForbiddenPairs:validPairs}})
+        : e);
+      tx.update(ref,{events:nextEvents,eventsUpdatedAt:Date.now(),eventsUpdatedReason:'hidden-forbidden-pairs'});
+    });
+    try { broadcastEventSync(eventId,{reason:'hidden-forbidden-pairs'}); } catch {}
+    return true;
   };
 
   const assignHiddenFourball = async () => {
@@ -2145,6 +2184,7 @@ if (editForm?.template === 'group-battle') {
       return slot;
     };
 
+    try {
     if (typeof updateEventInputsTransaction === 'function') {
       await updateEventInputsTransaction(eventId, (freshBase) => {
         const next = { ...(freshBase || {}) };
@@ -2159,6 +2199,12 @@ if (editForm?.template === 'group-battle') {
     alert(params.fourballMode === 'self'
       ? '포볼 무작위 배정이 완료되었습니다. 기존 배정팀은 유지하고 미배정 참가자만 추가 배정했습니다.'
       : '포볼 히든팀 배정이 완료되었습니다. 공개 전까지 참가자에게는 팀원이 보이지 않습니다.');
+    } catch (e) {
+      console.warn('[HiddenEvent] assignment failed:',e);
+      alert(String(e?.message || '').startsWith('hidden-forbidden')
+        ? '히든 금지-페어 조건을 만족하는 전체 팀 조합이 없습니다. 기존 팀이나 금지-페어를 확인해 주세요.'
+        : `포볼 배정에 실패했습니다: ${e?.message || e}`);
+    }
   };
   /* ── 관리자 빠른 입력 ─────────────────────────────────── */
   const [quickId, setQuickId] = useState(null);
@@ -3302,6 +3348,7 @@ if (editForm?.template === 'group-battle') {
             onAssignFourball={assignHiddenFourball}
             onAssignSelection={assignHiddenSelection}
             onCancelSelection={cancelHiddenSelection}
+            onSaveForbiddenPairs={saveHiddenForbiddenPairs}
             onSavePersonalPoints={saveHiddenPersonalPoints}
           />
         )}
