@@ -10,7 +10,7 @@ export function getAttemptColumnTitle(event, index) {
   return title || defaults;
 }
 
-export function useFitAttemptColumns(event) {
+export function isFitAttemptColumns(event) {
   return isCustomAttemptLabels(event) && event?.params?.attemptColumnWidth === 'fit';
 }
 

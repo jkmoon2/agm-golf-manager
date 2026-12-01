@@ -1,6 +1,6 @@
 // /src/player/screens/PlayerEventInput.jsx
 
-import { getAttemptColumnTitle, getFitAttemptColumnWidth, useFitAttemptColumns } from '../../utils/attemptColumnLabels';
+import { getAttemptColumnTitle, getFitAttemptColumnWidth, isFitAttemptColumns } from '../../utils/attemptColumnLabels';
 import React, { useMemo, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -3036,7 +3036,7 @@ export default function PlayerEventInput(){
           const ONE_PCT  = isHoleRankForce ? Math.max(10, 53 / Math.max(selectedHoles.length || 1, 1)) : (65 / 4);
           const TOTAL_PCT = isHoleRankForce ? 12 : 0;
           const tableWidthPct = isAccum ? (NICK_PCT + attempts * ONE_PCT + TOTAL_PCT) : 100;
-          const fitAttemptWidth = useFitAttemptColumns(ev);
+          const fitAttemptWidth = isFitAttemptColumns(ev);
           const fitColumnWidths = fitAttemptWidth ? Array.from({length:attempts}, (_,i)=>getFitAttemptColumnWidth(getAttemptColumnTitle(ev,i))) : [];
           const fitTableWidthPx = fitAttemptWidth ? 120 + fitColumnWidths.reduce((a,b)=>a+b,0) : 0;
           const bonusOpts = ((ev.template === 'range-convert-bonus' || ev.template === 'raw-number') && Array.isArray(ev.params?.bonus)) ? ev.params.bonus : [];
