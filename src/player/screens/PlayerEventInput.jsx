@@ -1,6 +1,6 @@
 // /src/player/screens/PlayerEventInput.jsx
 
-import { getAttemptColumnTitle, getFitAttemptColumnWidth, isFitAttemptColumns } from '../../utils/attemptColumnLabels';
+import { getAttemptColumnTitle, getFitAttemptColumnWidth, isFitAttemptColumns, isManualAttemptColumns, getManualAttemptColumnWidth } from '../../utils/attemptColumnLabels';
 import React, { useMemo, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -3037,8 +3037,10 @@ export default function PlayerEventInput(){
           const TOTAL_PCT = isHoleRankForce ? 12 : 0;
           const tableWidthPct = isAccum ? (NICK_PCT + attempts * ONE_PCT + TOTAL_PCT) : 100;
           const fitAttemptWidth = isFitAttemptColumns(ev);
-          const fitColumnWidths = fitAttemptWidth ? Array.from({length:attempts}, (_,i)=>getFitAttemptColumnWidth(getAttemptColumnTitle(ev,i))) : [];
-          const fitTableWidthPx = fitAttemptWidth ? 120 + fitColumnWidths.reduce((a,b)=>a+b,0) : 0;
+          const manualAttemptWidth = isManualAttemptColumns(ev);
+          const customAttemptWidth = fitAttemptWidth || manualAttemptWidth;
+          const fitColumnWidths = customAttemptWidth ? Array.from({length:attempts}, (_,i)=>manualAttemptWidth ? getManualAttemptColumnWidth(ev,i) : getFitAttemptColumnWidth(getAttemptColumnTitle(ev,i))) : [];
+          const fitTableWidthPx = customAttemptWidth ? 120 + fitColumnWidths.reduce((a,b)=>a+b,0) : 0;
           const bonusOpts = ((ev.template === 'range-convert-bonus' || ev.template === 'raw-number') && Array.isArray(ev.params?.bonus)) ? ev.params.bonus : [];
           const pickCfg = ev.template === 'pick-lineup' ? getPickLineupConfig(ev) : null;
           const orderedRoomRows = orderSlotsByPairs(
@@ -4597,11 +4599,11 @@ export default function PlayerEventInput(){
               </div>
 
               <div className={`${baseCss.tableWrap} ${tCss.noOverflow}`}>
-                <table className={tCss.table} style={{ width: fitAttemptWidth ? `${fitTableWidthPx}px` : (isAccum ? `${tableWidthPct}%` : '100%') }}>
+                <table className={tCss.table} style={{ width: customAttemptWidth ? `${fitTableWidthPx}px` : (isAccum ? `${tableWidthPct}%` : '100%') }}>
                   <colgroup>
-                    <col style={{ width: fitAttemptWidth ? '120px' : `${NICK_PCT}%` }} />
+                    <col style={{ width: customAttemptWidth ? '120px' : `${NICK_PCT}%` }} />
                     {isAccum
-                      ? Array.from({ length: attempts }, (_,i) => <col key={i} style={{ width: fitAttemptWidth ? `${fitColumnWidths[i]}px` : `${ONE_PCT}%` }} />)
+                      ? Array.from({ length: attempts }, (_,i) => <col key={i} style={{ width: customAttemptWidth ? `${fitColumnWidths[i]}px` : `${ONE_PCT}%` }} />)
                       : <col style={{ width: '65%' }} />
                     }
                     {isHoleRankForce && <col style={{ width: `${TOTAL_PCT}%` }} />}
@@ -4613,7 +4615,7 @@ export default function PlayerEventInput(){
                       {isAccum
                         ? (isHoleRankForce
                           ? selectedHoles.map((holeNo) => (<th key={holeNo}>{holeNo}</th>))
-                          : (isInputHole ? inputHoles.map(h=><th key={h}>{h}홀</th>) : Array.from({length: attempts}, (_,i)=>(<th key={i}>{getAttemptColumnTitle(ev,i)}</th>))))
+                          : (isInputHole ? inputHoles.map(h=><th key={h}>{h}홀</th>) : Array.from({length: attempts}, (_,i)=>(<th key={i} style={{whiteSpace:'pre-line', overflowWrap:'anywhere', lineHeight:1.35, padding:'5px 2px'}}>{getAttemptColumnTitle(ev,i)}</th>))))
                         : <th>입력값</th>}
                       {isHoleRankForce && <th>합계</th>}
                     </tr>

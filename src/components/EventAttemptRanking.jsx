@@ -81,7 +81,7 @@ export default function EventAttemptRanking({ eventDef, participants = [], input
       </div>
       <div style={{display:'flex', gap:5, overflowX:'auto', padding:'8px 0'}}>
         {Array.from({length:count}, (_,i) => <button key={i} type="button" onClick={() => setAttemptIndex(i)}
-          style={{flex:'0 0 auto', fontSize:12, padding:'5px 10px', borderRadius:5, border:'1px solid #ddd', background:current===i?'#2563eb':'#fff', color:current===i?'#fff':'#333'}}>{isHoleMode ? `${holes[i]}홀` : getAttemptColumnTitle(eventDef, i)}</button>)}
+          style={{flex:'0 0 auto', fontSize:12, padding:'5px 10px', borderRadius:5, border:'1px solid #ddd', background:current===i?'#2563eb':'#fff', color:current===i?'#fff':'#333', whiteSpace:'pre-line', lineHeight:1.4}}>{isHoleMode ? `${holes[i]}홀` : getAttemptColumnTitle(eventDef, i)}</button>)}
       </div>
       <div style={{maxHeight:182, overflowY:'auto', overscrollBehavior:'contain', WebkitOverflowScrolling:'touch'}}>
         <table style={{width:'100%', borderCollapse:'collapse', fontSize:12, textAlign:'center'}}>
