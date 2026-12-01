@@ -15,6 +15,7 @@ import { filterSkillRoomEventParticipants } from '../utils/skillRoom';
 import css from './EventManager.module.css';
 import { TEMPLATE_REGISTRY, getTemplateByType, getTemplateHelp, templateUi } from '../eventTemplates/registry';
 import EventAttemptRanking, { isAttemptTemplate } from '../components/EventAttemptRanking';
+import { getAttemptColumnTitle } from '../utils/attemptColumnLabels';
 import GroupBattleEditor from '../eventTemplates/groupBattle/GroupBattleEditor';
 import GroupBattlePreview from '../eventTemplates/groupBattle/GroupBattlePreview';
 import GroupBattleHandicapEditor from '../eventTemplates/groupBattle/GroupBattleHandicapEditor';
@@ -43,6 +44,52 @@ import { assignHiddenFourballPairs, computeHiddenEvent, getHiddenEventMetaText, 
 
 
 const uid = () => Math.random().toString(36).slice(2, 10);
+
+// 숫자입력(그대로 점수) 누적 방식에만 표시하는 제목/폭 편집 메뉴.
+// 제목은 params에 저장되며 입력값의 인덱스와 기존 점수 계산은 변경하지 않습니다.
+function AccumulateColumnTitleEditor({ attempts, params, onChange }) {
+  const [expanded, setExpanded] = useState(false);
+  const count = Math.max(2, Math.min(20, Number(attempts) || 4));
+  const titles = Array.isArray(params?.attemptTitles) ? params.attemptTitles : [];
+  const fit = params?.attemptColumnWidth === 'fit';
+  const setTitle = (index, text) => {
+    const next = Array.from({length:count}, (_,i) => String(titles[i] ?? ''));
+    next[index] = text.slice(0, 30);
+    onChange({ ...params, attemptTitles: next });
+  };
+  return (
+    <div style={{border:'1px solid #e2e8f0', borderRadius:9, padding:10, margin:'8px 0', minWidth:0}}>
+      <div style={{display:'flex', gap:6, alignItems:'center', justifyContent:'space-between'}}>
+        <strong style={{fontSize:13}}>입력칸 타이틀</strong>
+        <div style={{display:'flex', gap:5}}>
+          <button type="button" onClick={() => onChange({...params, attemptColumnWidth: fit ? 'fixed' : 'fit'})}
+            style={{fontSize:12, border:'1px solid #a9c5f8', borderRadius:6, padding:'5px 8px', background:fit?'#eaf2ff':'#fff', color:'#1d4ed8'}}>
+            {fit ? '글자맞춤 ON' : '고정폭'}
+          </button>
+          <button type="button" onClick={() => setExpanded(v => !v)}
+            style={{fontSize:12, border:'1px solid #d1d5db', borderRadius:6, padding:'5px 8px', background:'#fff'}}>
+            타이틀 수정 {expanded ? '▲' : '▼'}
+          </button>
+        </div>
+      </div>
+      {expanded && (
+        <div style={{marginTop:10, maxHeight:220, overflowY:'auto', WebkitOverflowScrolling:'touch'}}>
+          {Array.from({length:count}, (_,i) => (
+            <label key={i} style={{display:'flex', gap:8, alignItems:'center', marginBottom:6, fontSize:12}}>
+              <span style={{width:49, flexShrink:0}}>입력{i+1}</span>
+              <input type="text" maxLength={30} value={titles[i] ?? ''} placeholder={`입력${i+1}`}
+                onChange={e => setTitle(i, e.target.value)}
+                style={{minWidth:0, flex:1, height:32, padding:'4px 8px', border:'1px solid #cbd5e1', borderRadius:6}} />
+            </label>
+          ))}
+          <button type="button" onClick={() => onChange({...params, attemptTitles: []})}
+            style={{fontSize:12, padding:'5px 10px', border:'1px solid #cbd5e1', background:'#fff', borderRadius:6}}>타이틀 기본값</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 
 // 참가자 객체에서 '조' 값을 폭넓게 추출(팀 계산용)
 function getPairNo(p){
@@ -2381,6 +2428,10 @@ if (editForm?.template === 'group-battle') {
                 )}
               </div>
 
+              {form.template === 'raw-number' && form.inputMode === 'accumulate' && (
+                <AccumulateColumnTitleEditor attempts={form.attempts} params={params} onChange={setParams} />
+              )}
+
               {uiCreate.inputMode && form.inputMode === 'hole' && (
                 <HoleInputSelector holes={params.selectedHoles} onChange={holes => setParams({...params, selectedHoles:holes})} />
               )}
@@ -2627,7 +2678,7 @@ if (editForm?.template === 'group-battle') {
                         ? quickValues.map((v, i) => (ev.inputMode === 'hole' && !normalizedInputHoles(ev.params?.selectedHoles).includes(i+1) ? null : (
                             <div key={i} style={{display:'grid', gridTemplateColumns: ((ev.template==='range-convert-bonus' || (ev.template==='raw-number' && ev.params?.bonus?.length)) ? '1fr 1fr' : '1fr'), gap:6, width:'100%'}}>
                               <input className={`${css.input} ${css.inputSmall}`} type="number" value={v}
-                                onChange={(e)=>setQuickValues(arr=>{ const n=[...arr]; n[i]=e.target.value; return n; })} placeholder={ev.inputMode === 'hole' ? `${i+1}홀` : `입력${i+1}`} />
+                                onChange={(e)=>setQuickValues(arr=>{ const n=[...arr]; n[i]=e.target.value; return n; })} placeholder={ev.inputMode === 'hole' ? `${i+1}홀` : getAttemptColumnTitle(ev, i)} />
                               {(ev.template==='range-convert-bonus' || (ev.template==='raw-number' && ev.params?.bonus?.length)) && (
                                 <select className={`${css.select} ${css.inputSmall}`} value={quickBonus[i]||''}
                                   onChange={(e)=>setQuickBonus(arr=>{ const n=[...arr]; n[i]=e.target.value; return n; })}>
@@ -2841,6 +2892,9 @@ if (editForm?.template === 'group-battle') {
                           </label>
                         )}
                       </div>
+                      )}
+                      {editForm.template === 'raw-number' && editForm.inputMode === 'accumulate' && (
+                        <AccumulateColumnTitleEditor attempts={editForm.attempts} params={editParams} onChange={setEditParams} />
                       )}
                       {uiEdit.inputMode && editForm.inputMode === 'hole' && (
                         <HoleInputSelector holes={editParams.selectedHoles} onChange={holes => setEditParams({...editParams, selectedHoles:holes})} />

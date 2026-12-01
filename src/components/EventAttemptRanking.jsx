@@ -1,6 +1,7 @@
 // /src/components/EventAttemptRanking.jsx
 // 이벤트 누적 입력의 회차별 순위. 기존 누적 결과 계산 및 저장 데이터는 변경하지 않습니다.
 import React, { useMemo, useState } from 'react';
+import { getAttemptColumnTitle } from '../utils/attemptColumnLabels';
 
 export const ATTEMPT_TEMPLATES = ['raw-number', 'range-convert', 'range-convert-bonus'];
 export function isAttemptTemplate(ev) { return ATTEMPT_TEMPLATES.includes(ev?.template); }
@@ -80,7 +81,7 @@ export default function EventAttemptRanking({ eventDef, participants = [], input
       </div>
       <div style={{display:'flex', gap:5, overflowX:'auto', padding:'8px 0'}}>
         {Array.from({length:count}, (_,i) => <button key={i} type="button" onClick={() => setAttemptIndex(i)}
-          style={{flex:'0 0 auto', fontSize:12, padding:'5px 10px', borderRadius:5, border:'1px solid #ddd', background:current===i?'#2563eb':'#fff', color:current===i?'#fff':'#333'}}>{isHoleMode ? `${holes[i]}홀` : `입력${i+1}`}</button>)}
+          style={{flex:'0 0 auto', fontSize:12, padding:'5px 10px', borderRadius:5, border:'1px solid #ddd', background:current===i?'#2563eb':'#fff', color:current===i?'#fff':'#333'}}>{isHoleMode ? `${holes[i]}홀` : getAttemptColumnTitle(eventDef, i)}</button>)}
       </div>
       <div style={{maxHeight:182, overflowY:'auto', overscrollBehavior:'contain', WebkitOverflowScrolling:'touch'}}>
         <table style={{width:'100%', borderCollapse:'collapse', fontSize:12, textAlign:'center'}}>
