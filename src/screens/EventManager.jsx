@@ -40,7 +40,7 @@ import { computeBingo, defaultBingoParams, normalizeBingoBoardCellCount, normali
 import { defaultGroupRoomHoleBattleParams, normalizeBattleType, normalizeGroupRoomHoleBattleParams } from '../events/groupRoomHoleBattle';
 import { getPickLineupConfig, getPickLineupRequiredCount } from '../events/pickLineup';
 import { computeRankScoreGame, getRankScoreGameMetaText, getRankScoreGameTarget, getRankScoreGroupSide, normalizeRankScoreDirectPairs, normalizeRankScoreGameParams, normalizeRankScorePairs } from '../events/rankScoreGame';
-import { assignHiddenFourballPairs, computeHiddenEvent, getHiddenEventMetaText, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenForbiddenPairs, isHiddenForbiddenPair, normalizeHiddenPersonalPoints } from '../events/hiddenEvent';
+import { assignHiddenFourballPairs, computeHiddenEvent, getHiddenEventMetaText, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenForbiddenPairs, isHiddenForbiddenPair, findHiddenForbiddenSameSidePair, normalizeHiddenPersonalPoints } from '../events/hiddenEvent';
 
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -2090,6 +2090,11 @@ if (editForm?.template === 'group-battle') {
       if(!def) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
       const liveParticipants=Array.isArray(live.participants)?live.participants:participants;
       const validPairs=normalizeHiddenForbiddenPairs(pairs,liveParticipants);
+      const sameSide=findHiddenForbiddenSameSidePair(validPairs,liveParticipants,def.params);
+      if(sameSide){
+        const name=(id)=>liveParticipants.find(p=>String(p?.id ?? '')===id)?.nickname || id;
+        throw new Error(`${name(sameSide.a)}님과 ${name(sameSide.b)}님은 모두 ${sameSide.side}그룹입니다. 금지-페어는 A/B 서로 다른 그룹끼리만 등록할 수 있습니다.`);
+      }
       const slot=live.eventInputs?.[evId] || {};
       const assigned=computeHiddenEvent(def,liveParticipants,slot,{roomNames}).pairMap || {};
       const conflict=validPairs.find(({a,b})=>String(assigned[a] || '')===b || String(assigned[b] || '')===a);
