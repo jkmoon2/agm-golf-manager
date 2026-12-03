@@ -1,7 +1,7 @@
 // /src/eventTemplates/hiddenEvent/HiddenEventMonitor.jsx
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { computeHiddenEvent, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenForbiddenPairs, isHiddenForbiddenPair } from '../../events/hiddenEvent';
+import { computeHiddenEvent, getHiddenFourballSide, normalizeHiddenEventParams, normalizeHiddenFourballPairs, normalizeHiddenForbiddenPairs, isHiddenForbiddenPair, findHiddenForbiddenSameSidePair } from '../../events/hiddenEvent';
 
 const fmt = (value) => {
   const n = Number(value);
@@ -234,13 +234,23 @@ export default function HiddenEventMonitor({
     setAvoidDraft(normalizeHiddenForbiddenPairs(cfg.hiddenForbiddenPairs,safeParticipants));
     setAvoidA(''); setAvoidB(''); setAvoidOpen(true);
   };
+  const describeSameSidePair = (conflict) => {
+    const first = safeParticipants.find(p => String(p?.id ?? '') === conflict.a);
+    const second = safeParticipants.find(p => String(p?.id ?? '') === conflict.b);
+    return `${getName(first)}님과 ${getName(second)}님은 모두 ${conflict.side}그룹입니다.\n금지-페어는 A그룹과 B그룹의 서로 다른 참가자끼리만 등록할 수 있습니다.`;
+  };
   const addAvoidPair = () => {
     if (!avoidA || !avoidB || avoidA===avoidB) { alert('서로 다른 두 참가자를 선택해주세요.'); return; }
-    setAvoidDraft(prev=>normalizeHiddenForbiddenPairs([...prev,{a:avoidA,b:avoidB}],safeParticipants));
+    const next = normalizeHiddenForbiddenPairs([...avoidDraft,{a:avoidA,b:avoidB}],safeParticipants);
+    const conflict = findHiddenForbiddenSameSidePair(next,safeParticipants,cfg);
+    if (conflict) { alert(describeSameSidePair(conflict)); return; }
+    setAvoidDraft(next);
     setAvoidA('');setAvoidB('');
   };
   const saveAvoidPairs = async () => {
     if (avoidBusy) return;
+    const conflict = findHiddenForbiddenSameSidePair(avoidDraft,safeParticipants,cfg);
+    if (conflict) { alert(describeSameSidePair(conflict)); return; }
     try {
       setAvoidBusy(true);
       if (typeof onSaveForbiddenPairs !== 'function') throw new Error('저장 함수가 없습니다.');
