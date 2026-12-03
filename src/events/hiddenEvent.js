@@ -233,10 +233,13 @@ export function normalizeHiddenForbiddenPairs(raw, participants = null) {
 
 // 히든 포볼의 금지-페어는 A/B 반대 그룹끼리만 의미가 있습니다.
 // 기존 조 기준과 운영자가 참가자를 직접 A/B에 지정한 경우 모두 같은 판정기를 사용합니다.
-// 포볼 참가자 직접 2인팀 지목(select)은 A/B 배정 방식이 아니므로 여기서 제한하지 않습니다.
+// 직접 2인팀 지목(select)도 A/B 참가자를 별도로 지정했다면 해당 A/B 소속을 검사합니다.
+// A/B를 별도로 지정하지 않는 직접 지목은 기존 판정 방식을 유지합니다.
 export function findHiddenForbiddenSameSidePair(rawPairs, participants = [], params = {}) {
   const cfg = normalizeHiddenEventParams(params);
-  if (cfg.mode !== 'fourball' || cfg.fourballMode === 'select') return null;
+  // 참가자를 직접 A/B로 지정한 이벤트에서는 지목 방식이라도 실제 A/B 소속을 검사합니다.
+  // A/B 그룹을 쓰지 않는 '참가자 직접 2인팀 지목'은 기존 동작을 유지합니다.
+  if (cfg.mode !== 'fourball' || (cfg.fourballMode === 'select' && cfg.pairGroupMode !== 'participant')) return null;
   const byId = new Map((Array.isArray(participants) ? participants : [])
     .map(p => [String(p?.id ?? ''), p]));
   for (const pair of normalizeHiddenForbiddenPairs(rawPairs, participants)) {
