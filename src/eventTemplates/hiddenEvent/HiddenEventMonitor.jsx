@@ -247,6 +247,13 @@ export default function HiddenEventMonitor({
     setAvoidDraft(next);
     setAvoidA('');setAvoidB('');
   };
+  const clearAvoidPairs = () => {
+    if (avoidBusy || !avoidDraft.length) return;
+    if (!window.confirm('등록된 금지-페어 전체를 해제하시겠습니까?\n저장 버튼을 눌러야 실제로 삭제됩니다.')) return;
+    setAvoidDraft([]);
+    setAvoidA('');
+    setAvoidB('');
+  };
   const saveAvoidPairs = async () => {
     if (avoidBusy) return;
     const conflict = findHiddenForbiddenSameSidePair(avoidDraft,safeParticipants,cfg);
@@ -428,7 +435,10 @@ export default function HiddenEventMonitor({
                 </select>
                 <button type="button" style={btnStyle} onClick={addAvoidPair}>추가</button>
               </div>
-              <div style={{fontWeight:900,fontSize:12,margin:'14px 0 8px'}}>금지-페어 ({avoidDraft.length}건)</div>
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,margin:'14px 0 8px'}}>
+                <div style={{fontWeight:900,fontSize:12}}>금지-페어 ({avoidDraft.length}건)</div>
+                <button type="button" style={{...dangerStyle,padding:'5px 9px',fontSize:11}} disabled={avoidBusy || !avoidDraft.length} onClick={clearAvoidPairs}>전체 해제</button>
+              </div>
               <div style={{maxHeight:250,overflowY:'auto',border:'1px solid #e5eaf2',borderRadius:9}}>
                 {avoidDraft.length===0 && <div style={{padding:16,color:'#667085',fontSize:12,textAlign:'center'}}>등록된 페어가 없습니다.</div>}
                 {avoidDraft.slice().sort((x,y)=>{
