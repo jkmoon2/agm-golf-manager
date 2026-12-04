@@ -1470,6 +1470,9 @@ export function EventProvider({ children }) {
       const base = (current.eventInputs && typeof current.eventInputs === 'object') ? current.eventInputs : {};
       const built = buildNext(base, current);
       nextInputs = (built && typeof built === 'object') ? built : {};
+      // extra가 함수이면 동일 트랜잭션에서 읽은 최신 문서를 기준으로 메타데이터를 구성합니다.
+      // 이전의 객체형 extra 인자는 그대로 지원합니다.
+      const resolvedExtra = typeof extra === 'function' ? extra(current) : extra;
       try {
         diagPush('timeline', {
           type: 'event.updateEventInputsTransaction:built',
@@ -1482,7 +1485,7 @@ export function EventProvider({ children }) {
         eventInputs: nextInputs,
         inputsUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-        ...(extra && typeof extra === 'object' ? extra : {}),
+        ...(resolvedExtra && typeof resolvedExtra === 'object' ? resolvedExtra : {}),
       }));
     });
     if (String(eid) === String(eventId || '')) {

@@ -8,7 +8,7 @@
 import React, { useContext, useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { EventContext } from '../contexts/EventContext';
 import { db } from '../firebase';
-import { doc, getDoc, collection, getDocs, deleteDoc, runTransaction } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, collection, getDocs, deleteDoc, runTransaction } from 'firebase/firestore';
 import { broadcastEventSync } from '../utils/crossTabEventSync';
 import { diagMerge, diagPush } from '../utils/agmDiag';
 import { filterSkillRoomEventParticipants } from '../utils/skillRoom';
@@ -1028,6 +1028,18 @@ if (form.template === 'group-battle') {
     setEditAttemptsText(String(Number(ev.attempts||4)));
   };
 
+  // 모바일에서 트랜잭션 완료와 화면 스냅샷 반영이 어긋나는 경우를 검출합니다.
+  // 서버 확인 결과가 아직 반영되지 않았을 때에만, 같은 버튼 실행 안에서 최대 1회 재시도합니다.
+  // 네트워크 확인 실패는 데이터 미반영으로 추정하지 않고 별도 오류로 알립니다.
+  const verifyHiddenRootWrite = async (targetEvId, verify, description) => {
+    const snap = await getDocFromServer(doc(db, 'events', eventId));
+    if (!snap.exists()) throw new Error('대회 문서가 존재하지 않습니다.');
+    const serverData = snap.data() || {};
+    const ok = verify(serverData);
+    try { diagPush('timeline', {type:'adminEventManager.hiddenWrite:verified', eventId:eventId || '', evId:targetEvId, action:description, verified:!!ok}); } catch {}
+    return ok;
+  };
+
   // ★ 입력 초기화(해당 이벤트의 person/room/team 입력을 비움)
   const clearInputs = async (ev) => {
     if (!ensureEventWriteReady('입력 초기화')) return;
@@ -1039,24 +1051,40 @@ if (form.template === 'group-battle') {
     try {
       try { diagPush('timeline', { type: 'adminEventManager.clearInputs:start', eventId: eventId || '', evId: targetEvId, existingEventInputsCount: Object.keys(inputsAll || {}).length }); } catch {}
       const nextResetToken = Date.now();
-      // ✅ 먼저 루트 원본을 트랜잭션으로 삭제합니다. 이전 코드는 서브컬렉션 정리
-      // 완료를 기다리느라 모바일에서 입력 초기화가 지연되거나 실패한 듯 보였습니다.
-      if (typeof updateEventInputsTransaction === 'function') {
-        const nextResets = { ...((eventData?.eventInputResets && typeof eventData.eventInputResets === 'object') ? eventData.eventInputResets : {}) };
-        nextResets[targetEvId] = nextResetToken;
-        await updateEventInputsTransaction(eventId, (freshBase) => {
-          const next = { ...(freshBase || {}) };
-          delete next[targetEvId];
-          return next;
-        }, { eventInputResets: nextResets });
-      } else {
-        const all = { ...(inputsAll || {}) };
-        delete all[targetEvId];
-        const nextResets = { ...((eventData?.eventInputResets && typeof eventData.eventInputResets === 'object') ? eventData.eventInputResets : {}) };
-        nextResets[targetEvId] = nextResetToken;
-        const success = await safeUpdateEventImmediate({ eventInputs: all, eventInputResets: nextResets }, false, '입력 초기화');
-        if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
+      // 입력초기화는 서버 최신값 기준으로 실행하고 실제 삭제까지 확인합니다.
+      // 모바일의 캐시/리스너 지연을 성공으로 오인하지 않도록 서버 문서를 확인합니다.
+      const writeClear = async () => {
+        if (typeof updateEventInputsTransaction === 'function') {
+          await updateEventInputsTransaction(eventId, (freshBase) => {
+            const next = { ...(freshBase || {}) };
+            delete next[targetEvId];
+            return next;
+          }, (freshEvent) => ({
+            eventInputResets: {
+              ...((freshEvent?.eventInputResets && typeof freshEvent.eventInputResets === 'object') ? freshEvent.eventInputResets : {}),
+              [targetEvId]: nextResetToken,
+            },
+          }));
+        } else {
+          const all = { ...(inputsAll || {}) };
+          delete all[targetEvId];
+          const nextResets = { ...((eventData?.eventInputResets && typeof eventData.eventInputResets === 'object') ? eventData.eventInputResets : {}) };
+          nextResets[targetEvId] = nextResetToken;
+          const success = await safeUpdateEventImmediate({ eventInputs: all, eventInputResets: nextResets }, false, '입력 초기화');
+          if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
+        }
+      };
+      let cleared = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await writeClear();
+        cleared = await verifyHiddenRootWrite(targetEvId, (server) =>
+          !Object.prototype.hasOwnProperty.call(server?.eventInputs || {}, targetEvId)
+          && Number(server?.eventInputResets?.[targetEvId]) === nextResetToken,
+          '입력 초기화'
+        );
+        if (cleared) break;
       }
+      if (!cleared) throw new Error('서버 확인 결과 이전 입력이 남아 있습니다. 다른 기기의 동시 저장 여부를 확인해 주세요.');
       // 과거 서브컬렉션은 원본이 아니므로 루트 삭제 성공 후 후처리합니다.
       try {
         if (eventId) {
@@ -2219,22 +2247,37 @@ if (editForm?.template === 'group-battle') {
     };
 
     try {
-    if (typeof updateEventInputsTransaction === 'function') {
-      await updateEventInputsTransaction(eventId, (freshBase, freshEvent) => {
-        const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
-          .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));
-        if (!liveDef) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
-        const liveParticipants = Array.isArray(freshEvent?.participants) && freshEvent.participants.length
-          ? freshEvent.participants : participants;
-        const next = { ...(freshBase || {}) };
-        next[hiddenMonitorEvent.id] = buildAssignedSlot(next[hiddenMonitorEvent.id] || {}, liveDef, liveParticipants);
-        return next;
-      });
-    } else {
-      const all = { ...(inputsAll || {}) };
-      all[hiddenMonitorEvent.id] = buildAssignedSlot(all[hiddenMonitorEvent.id] || {});
-      await safeUpdateEventImmediate({ eventInputs: all, inputsUpdatedAt: now }, false, '이벤트 입력 저장');
-    }
+      const writeAssignment = async () => {
+        if (typeof updateEventInputsTransaction === 'function') {
+          await updateEventInputsTransaction(eventId, (freshBase, freshEvent) => {
+            const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
+              .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));
+            if (!liveDef) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
+            const liveParticipants = Array.isArray(freshEvent?.participants) && freshEvent.participants.length
+              ? freshEvent.participants : participants;
+            const next = { ...(freshBase || {}) };
+            next[hiddenMonitorEvent.id] = buildAssignedSlot(next[hiddenMonitorEvent.id] || {}, liveDef, liveParticipants);
+            return next;
+          });
+        } else {
+          const all = { ...(inputsAll || {}) };
+          all[hiddenMonitorEvent.id] = buildAssignedSlot(all[hiddenMonitorEvent.id] || {});
+          const success = await safeUpdateEventImmediate({ eventInputs: all, inputsUpdatedAt: now }, false, '이벤트 입력 저장');
+          if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
+        }
+      };
+      let assigned = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await writeAssignment();
+        assigned = await verifyHiddenRootWrite(hiddenMonitorEvent.id, (server) => {
+          const slot = server?.eventInputs?.[hiddenMonitorEvent.id];
+          const shared = slot?.shared || {};
+          const pairs = normalizeHiddenFourballPairs(shared.hiddenFourballPairs || {});
+          return Number(shared.assignedAt) === now && Object.keys(pairs).length > 0;
+        }, '포볼 무작위 배정');
+        if (assigned) break;
+      }
+      if (!assigned) throw new Error('서버에 포볼팀이 반영되지 않았습니다. 다른 기기의 동시 배정/초기화를 확인해 주세요.');
     alert(params.fourballMode === 'self'
       ? '포볼 무작위 배정이 완료되었습니다. 기존 배정팀은 유지하고 미배정 참가자만 추가 배정했습니다.'
       : '포볼 히든팀 배정이 완료되었습니다. 공개 전까지 참가자에게는 팀원이 보이지 않습니다.');
