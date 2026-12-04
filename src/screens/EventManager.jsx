@@ -2247,37 +2247,41 @@ if (editForm?.template === 'group-battle') {
     };
 
     try {
-      const writeAssignment = async () => {
-        if (typeof updateEventInputsTransaction === 'function') {
-          await updateEventInputsTransaction(eventId, (freshBase, freshEvent) => {
-            const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
-              .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));
-            if (!liveDef) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
-            const liveParticipants = Array.isArray(freshEvent?.participants) && freshEvent.participants.length
-              ? freshEvent.participants : participants;
-            const next = { ...(freshBase || {}) };
-            next[hiddenMonitorEvent.id] = buildAssignedSlot(next[hiddenMonitorEvent.id] || {}, liveDef, liveParticipants);
-            return next;
-          });
-        } else {
-          const all = { ...(inputsAll || {}) };
-          all[hiddenMonitorEvent.id] = buildAssignedSlot(all[hiddenMonitorEvent.id] || {});
-          const success = await safeUpdateEventImmediate({ eventInputs: all, inputsUpdatedAt: now }, false, '이벤트 입력 저장');
-          if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
-        }
-      };
-      let assigned = false;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        await writeAssignment();
-        assigned = await verifyHiddenRootWrite(hiddenMonitorEvent.id, (server) => {
-          const slot = server?.eventInputs?.[hiddenMonitorEvent.id];
-          const shared = slot?.shared || {};
-          const pairs = normalizeHiddenFourballPairs(shared.hiddenFourballPairs || {});
-          return Number(shared.assignedAt) === now && Object.keys(pairs).length > 0;
-        }, '포볼 무작위 배정');
-        if (assigned) break;
+      // 트랜잭션의 성공은 Firestore 커밋 완료를 의미합니다.
+      // 직후에 별도 getDocFromServer()로 assignedAt을 비교하면, 다른 클라이언트의
+      // 갱신과 경합하여 정상 배정도 실패로 오인하고 같은 버튼에서 재배정할 수 있습니다.
+      // 따라서 실제 커밋한 결과값을 사용해 팀 구성이 있는지만 검사합니다.
+      let committedSlot = null;
+      if (typeof updateEventInputsTransaction === 'function') {
+        const committedInputs = await updateEventInputsTransaction(eventId, (freshBase, freshEvent) => {
+          const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
+            .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));
+          if (!liveDef) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
+          const liveParticipants = Array.isArray(freshEvent?.participants) && freshEvent.participants.length
+            ? freshEvent.participants : participants;
+          const next = { ...(freshBase || {}) };
+          next[hiddenMonitorEvent.id] = buildAssignedSlot(next[hiddenMonitorEvent.id] || {}, liveDef, liveParticipants);
+          return next;
+        });
+        committedSlot = committedInputs?.[hiddenMonitorEvent.id] || null;
+      } else {
+        const all = { ...(inputsAll || {}) };
+        all[hiddenMonitorEvent.id] = buildAssignedSlot(all[hiddenMonitorEvent.id] || {});
+        const success = await safeUpdateEventImmediate({ eventInputs: all, inputsUpdatedAt: now }, false, '이벤트 입력 저장');
+        if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
+        committedSlot = all[hiddenMonitorEvent.id];
       }
-      if (!assigned) throw new Error('서버에 포볼팀이 반영되지 않았습니다. 다른 기기의 동시 배정/초기화를 확인해 주세요.');
+      const committedPairs = normalizeHiddenFourballPairs(committedSlot?.shared?.hiddenFourballPairs || {});
+      if (!committedSlot || Object.keys(committedPairs).length === 0) {
+        throw new Error('포볼팀 배정 결과가 비어 있습니다. 참가자와 A/B 그룹 설정을 확인해 주세요.');
+      }
+      try {
+        diagPush('timeline', {
+          type: 'adminEventManager.hiddenAssign:committed',
+          eventId: eventId || '', evId: hiddenMonitorEvent.id,
+          pairCount: Object.keys(committedPairs).length / 2,
+        });
+      } catch {}
     alert(params.fourballMode === 'self'
       ? '포볼 무작위 배정이 완료되었습니다. 기존 배정팀은 유지하고 미배정 참가자만 추가 배정했습니다.'
       : '포볼 히든팀 배정이 완료되었습니다. 공개 전까지 참가자에게는 팀원이 보이지 않습니다.');
