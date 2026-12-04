@@ -485,6 +485,31 @@ export default function EventManager() {
   const hiddenAssignLockRef = useRef(false);
   const [hiddenAssignBusy, setHiddenAssignBusy] = useState(false);
   const clearInputsLockRef = useRef(new Set());
+  // ✅ [2026-12-04] iOS Safari: 동기 window.confirm()이
+  // Firestore 호출 직전에 JavaScript 실행을 중단하지 않도록 화면 내 확인창으로 분리.
+  // 다른 메뉴에서 사용하는 기존 askConfirm()은 변경하지 않습니다.
+  const hiddenConfirmResolveRef = useRef(null);
+  const [hiddenConfirmText, setHiddenConfirmText] = useState('');
+  const askHiddenActionConfirm = useCallback((message) => {
+    if (hiddenConfirmResolveRef.current) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      hiddenConfirmResolveRef.current = resolve;
+      setHiddenConfirmText(String(message || '진행하시겠습니까?'));
+    });
+  }, []);
+  const closeHiddenActionConfirm = useCallback((confirmed) => {
+    const resolve = hiddenConfirmResolveRef.current;
+    hiddenConfirmResolveRef.current = null;
+    setHiddenConfirmText('');
+    if (typeof resolve === 'function') resolve(!!confirmed);
+  }, []);
+  useEffect(() => () => {
+    if (hiddenConfirmResolveRef.current) {
+      const resolve = hiddenConfirmResolveRef.current;
+      hiddenConfirmResolveRef.current = null;
+      resolve(false);
+    }
+  }, []);
   const [clearingInputsId, setClearingInputsId] = useState('');
   const [bingoMonitorMode, setBingoMonitorMode] = useState('status');
   const listItemRefs = useRef({});
@@ -1033,7 +1058,9 @@ if (form.template === 'group-battle') {
     if (!ensureEventWriteReady('입력 초기화')) return;
     const targetEvId = String(ev?.id || '');
     if (!targetEvId || clearInputsLockRef.current.has(targetEvId)) return;
-    if (!askConfirm('이 이벤트의 입력값을 모두 초기화할까요?')) return;
+    if (!(ev?.template === 'hidden-event'
+      ? await askHiddenActionConfirm('이 이벤트의 입력값을 모두 초기화할까요?')
+      : askConfirm('이 이벤트의 입력값을 모두 초기화할까요?'))) return;
     clearInputsLockRef.current.add(targetEvId);
     setClearingInputsId(targetEvId);
     try {
@@ -2184,7 +2211,7 @@ if (editForm?.template === 'group-battle') {
       : (hasExistingPairs
           ? '포볼 히든팀을 무작위로 다시 배정할까요? 기존 배정은 덮어씁니다.'
           : '포볼 히든팀을 무작위로 배정할까요?');
-    if (!askConfirm(confirmMessage)) return;
+    if (!await askHiddenActionConfirm(confirmMessage)) return;
     if (hiddenAssignLockRef.current) return;
     hiddenAssignLockRef.current = true;
     setHiddenAssignBusy(true);
@@ -2446,6 +2473,24 @@ if (editForm?.template === 'group-battle') {
 
   return (
     <div className={css.page} style={{ minHeight: '100dvh' }}>
+      {/* ✅ iPhone 확인창: 동기 window.confirm 대신 React 버튼을 사용 (히든 배정/입력초기화만) */}
+      {!!hiddenConfirmText && (
+        <div role="presentation" style={{position:'fixed',inset:0,zIndex:2147483000,background:'rgba(15,23,42,0.52)',display:'flex',alignItems:'center',justifyContent:'center',padding:20}}
+             onClick={() => closeHiddenActionConfirm(false)}>
+          <div role="dialog" aria-modal="true" aria-label="이벤트 작업 확인"
+               onClick={(e)=>e.stopPropagation()}
+               style={{background:'#fff',border:'1px solid #dbe3ef',borderRadius:16,width:'100%',maxWidth:350,padding:18,boxShadow:'0 14px 36px rgba(0,0,0,.18)'}}>
+            <div style={{fontSize:15,fontWeight:800,color:'#16345e',marginBottom:12}}>작업 확인</div>
+            <div style={{whiteSpace:'pre-wrap',fontSize:14,lineHeight:1.55,marginBottom:18,color:'#25324a'}}>{hiddenConfirmText}</div>
+            <div style={{display:'flex',gap:8}}>
+              <button type="button" onClick={()=>closeHiddenActionConfirm(false)}
+                      style={{flex:1,minHeight:42,border:'1px solid #d4dceb',background:'#fff',borderRadius:10,color:'#334155',fontWeight:700}}>취소</button>
+              <button type="button" onClick={()=>closeHiddenActionConfirm(true)}
+                      style={{flex:1,minHeight:42,border:'1px solid #2563eb',background:'#2563eb',borderRadius:10,color:'#fff',fontWeight:700}}>확인</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className={css.scrollArea} style={{ WebkitOverflowScrolling: 'touch', overflowY: 'auto', touchAction: 'pan-y' }}>
         <div className={css.grid}>
 
