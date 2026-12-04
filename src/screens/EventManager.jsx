@@ -408,7 +408,7 @@ function HoleInputSelector({ holes, onChange }) {
 }
 
 export default function EventManager() {
-  const { allEvents = [], eventId, eventData, loadEvent, updateEventImmediate, updateEventInputsTransaction, overlayScoresToParticipants } = useContext(EventContext) || {};
+  const { allEvents = [], eventId, eventData, loadEvent, updateEventImmediate, updateEventInputsTransaction, updateEventInputSlotTransaction, overlayScoresToParticipants } = useContext(EventContext) || {};
 
   /* ── 대회 연동 ───────────────────────────────────────── */
   const [selectedEvId, setSelectedEvId] = useState(eventId || '');
@@ -1043,7 +1043,13 @@ if (form.template === 'group-battle') {
       // Firestore 트랜잭션이 성공적으로 완료되면 루트 eventInputs 삭제는 이미 커밋되었습니다.
       // 직후 별도 서버 조회의 resetToken 비교는 다른 클라이언트의 메타데이터 갱신으로
       // 실제로 삭제됐어도 실패로 판단할 수 있어 사용하지 않습니다.
-      if (typeof updateEventInputsTransaction === 'function') {
+      if (typeof updateEventInputSlotTransaction === 'function') {
+        const committedSlot = await updateEventInputSlotTransaction(
+          eventId, targetEvId, () => null, { resetToken: nextResetToken }
+        );
+        if (committedSlot !== null) throw new Error('초기화 결과가 올바르지 않습니다.');
+        try { diagPush('timeline', { type: 'adminEventManager.clearInputs:commit', eventId, evId: targetEvId, tookMs: Date.now() - opStartedAt }); } catch {}
+      } else if (typeof updateEventInputsTransaction === 'function') {
         const committedInputs = await updateEventInputsTransaction(eventId, (freshBase) => {
           const next = { ...(freshBase || {}) };
           delete next[targetEvId];
@@ -1057,7 +1063,6 @@ if (form.template === 'group-battle') {
         if (!committedInputs || Object.prototype.hasOwnProperty.call(committedInputs, targetEvId)) {
           throw new Error('초기화 트랜잭션 결과에 해당 이벤트 입력이 남아 있습니다.');
         }
-        try { diagPush('timeline', { type: 'adminEventManager.clearInputs:commit', eventId, evId: targetEvId, tookMs: Date.now() - opStartedAt }); } catch {}
       } else {
         const all = { ...(inputsAll || {}) };
         delete all[targetEvId];
@@ -2247,7 +2252,17 @@ if (editForm?.template === 'group-battle') {
       // 재시도 전 이번 작업 ID로 서버 커밋 여부를 확인하여 중복 랜덤배정을 방지합니다.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          if (typeof updateEventInputsTransaction === 'function') {
+          if (typeof updateEventInputSlotTransaction === 'function') {
+            committedSlot = await updateEventInputSlotTransaction(eventId, hiddenMonitorEvent.id, (freshSlot, freshEvent) => {
+              const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
+                .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));
+              if (!liveDef) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
+              const liveParticipants = Array.isArray(freshEvent?.participants) && freshEvent.participants.length
+                ? freshEvent.participants : participants;
+              // 랜덤/그룹 판정은 트랜잭션에서 읽은 최신 데이터로만 계산합니다.
+              return buildAssignedSlot(freshSlot, liveDef, liveParticipants);
+            });
+          } else if (typeof updateEventInputsTransaction === 'function') {
             const committedInputs = await updateEventInputsTransaction(eventId, (freshBase, freshEvent) => {
               const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
                 .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));

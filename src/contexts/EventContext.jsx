@@ -18,6 +18,8 @@ import {
   getDocs,
   getDocsFromServer,
   runTransaction,
+  FieldPath,
+  deleteField,
 } from 'firebase/firestore';
 import { db, waitForAuthRestored, ensureAnonAfterCode } from '../firebase';
 import { broadcastEventSync, subscribeEventSync } from '../utils/crossTabEventSync';
@@ -1509,6 +1511,65 @@ export function EventProvider({ children }) {
     return nextInputs;
   }, [eventId, flushPendingEventWrite]);
 
+  // ✅ [히든 이벤트 모바일 단일 슬롯 트랜잭션]
+  // 전체 eventInputs 객체를 재기록하지 않고 해당 이벤트 ID 한 칸만 갱신합니다.
+  // 값 삭제는 Firestore FieldPath + deleteField로 처리하므로 다른 이벤트의 입력은 보존합니다.
+  const updateEventInputSlotTransaction = useCallback(async (targetEventId, inputEventId, buildSlot, options = {}) => {
+    const eid = String(targetEventId || eventId || '');
+    const slotId = String(inputEventId || '');
+    if (!eid || !slotId || typeof buildSlot !== 'function') throw new Error('이벤트 입력 저장 정보가 올바르지 않습니다.');
+    await ensureAuthed();
+    const pending = queuedUpdatesRef.current;
+    if (pending && String(pending.eventId || '') === eid &&
+        pending.payload && Object.prototype.hasOwnProperty.call(pending.payload, 'eventInputs')) {
+      const flushed = await flushPendingEventWrite('before-eventInput-slot-transaction');
+      if (!flushed) throw new Error('이전 이벤트 입력 저장을 완료하지 못했습니다.');
+    }
+    let resultSlot = null;
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'events', eid);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error('event-not-found');
+      const current = snap.data() || {};
+      const base = current.eventInputs && typeof current.eventInputs === 'object' ? current.eventInputs : {};
+      const oldSlot = base[slotId] && typeof base[slotId] === 'object' ? base[slotId] : {};
+      const built = buildSlot(oldSlot, current);
+      // null: 해당 슬롯 삭제, 객체: 해당 슬롯만 교체
+      resultSlot = built === null ? null : sanitizeUndefinedDeep(built);
+      const args = [
+        new FieldPath('eventInputs', slotId),
+        resultSlot === null ? deleteField() : resultSlot,
+        'inputsUpdatedAt', serverTimestamp(),
+        'updatedAt', serverTimestamp(),
+      ];
+      if (options?.resetToken != null) {
+        args.push(new FieldPath('eventInputResets', slotId), options.resetToken);
+      }
+      tx.update(ref, ...args);
+    });
+    if (String(eventId || '') === eid) {
+      const applySlot = (base) => {
+        const next = { ...((base && typeof base === 'object') ? base : {}) };
+        if (resultSlot === null) delete next[slotId];
+        else next[slotId] = resultSlot;
+        return next;
+      };
+      lastEventDataRef.current = {
+        ...(lastEventDataRef.current || {}),
+        eventInputs: applySlot(lastEventDataRef.current?.eventInputs),
+      };
+      setEventData((prev) => prev
+        ? { ...prev, eventInputs: applySlot(prev.eventInputs) }
+        : prev);
+    }
+    try { diagPush('timeline', {
+      type: 'event.updateEventInputSlotTransaction:committed', eventId: eid,
+      evId: slotId, deleted: resultSlot === null,
+    }); } catch {}
+    try { broadcastEventSync(eid, { reason: 'updateEventInputSlotTransaction' }); } catch {}
+    return resultSlot;
+  }, [eventId, flushPendingEventWrite]);
+
   // publicView 저장/로드 (로컬 미러 포함)
   const publicViewStorageKey = (id) => `roomTableSel:${id || eventId || ''}`;
   const savePublicViewToLocal = (pv) => {
@@ -1984,6 +2045,7 @@ export function EventProvider({ children }) {
         removeEventDef,
         setEventInput,
         updateEventInputsTransaction,
+        updateEventInputSlotTransaction,
         updatePlayerGate,
         scoresMap,
         scoresReady,
