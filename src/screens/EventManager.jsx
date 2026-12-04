@@ -481,6 +481,11 @@ export default function EventManager() {
   const [bingoMonitorId, setBingoMonitorId] = useState(null);
   const [groupRoomHoleMonitorId, setGroupRoomHoleMonitorId] = useState(null);
   const [hiddenMonitorId, setHiddenMonitorId] = useState(null);
+  // ✅ 모바일 연속 탭/네트워크 지연 중 같은 히든 작업이 겹치지 않도록 보호
+  const hiddenAssignLockRef = useRef(false);
+  const [hiddenAssignBusy, setHiddenAssignBusy] = useState(false);
+  const clearInputsLockRef = useRef(new Set());
+  const [clearingInputsId, setClearingInputsId] = useState('');
   const [bingoMonitorMode, setBingoMonitorMode] = useState('status');
   const listItemRefs = useRef({});
   const reorderPressRef = useRef({ timer:null, active:false, eventId:'', startX:0, startY:0, mode:'' });
@@ -1026,49 +1031,62 @@ if (form.template === 'group-battle') {
   // ★ 입력 초기화(해당 이벤트의 person/room/team 입력을 비움)
   const clearInputs = async (ev) => {
     if (!ensureEventWriteReady('입력 초기화')) return;
+    const targetEvId = String(ev?.id || '');
+    if (!targetEvId || clearInputsLockRef.current.has(targetEvId)) return;
     if (!askConfirm('이 이벤트의 입력값을 모두 초기화할까요?')) return;
-    try { diagPush('timeline', { type: 'adminEventManager.clearInputs:start', eventId: eventId || '', evId: String(ev?.id || ''), existingEventInputsCount: Object.keys(inputsAll || {}).length }); } catch {}
-    const all = { ...(inputsAll || {}) };
-    delete all[ev.id];
-    const nextResetToken = Date.now();
-    const nextResets = { ...((eventData?.eventInputResets && typeof eventData.eventInputResets === 'object') ? eventData.eventInputResets : {}) };
-    nextResets[ev.id] = nextResetToken;
-
-    // ✅ [4/5] 루트 eventInputs는 아래 공용 트랜잭션에서만 갱신합니다.
-    // 과거에는 deleteField() 부분 업데이트와 전체 병합 저장이 동시에 실행되어
-    // 라이브 운영 중 저장 순서에 따라 값이 다시 살아날 수 있었습니다.
-    // 단, 예전 subcollection 잔여 문서는 별도로 정리합니다.
+    clearInputsLockRef.current.add(targetEvId);
+    setClearingInputsId(targetEvId);
     try {
-      if (eventId) {
-        const qs = await getDocs(collection(db, 'events', eventId, 'eventInputs'));
-        const jobs = [];
-        qs.forEach((d) => {
-          const row = d.data() || {};
-          if (String(row?.evId || '').trim() === String(ev.id)) jobs.push(deleteDoc(d.ref));
-        });
-        if (jobs.length) await Promise.all(jobs);
+      try { diagPush('timeline', { type: 'adminEventManager.clearInputs:start', eventId: eventId || '', evId: targetEvId, existingEventInputsCount: Object.keys(inputsAll || {}).length }); } catch {}
+      const nextResetToken = Date.now();
+      // ✅ 먼저 루트 원본을 트랜잭션으로 삭제합니다. 이전 코드는 서브컬렉션 정리
+      // 완료를 기다리느라 모바일에서 입력 초기화가 지연되거나 실패한 듯 보였습니다.
+      if (typeof updateEventInputsTransaction === 'function') {
+        const nextResets = { ...((eventData?.eventInputResets && typeof eventData.eventInputResets === 'object') ? eventData.eventInputResets : {}) };
+        nextResets[targetEvId] = nextResetToken;
+        await updateEventInputsTransaction(eventId, (freshBase) => {
+          const next = { ...(freshBase || {}) };
+          delete next[targetEvId];
+          return next;
+        }, { eventInputResets: nextResets });
+      } else {
+        const all = { ...(inputsAll || {}) };
+        delete all[targetEvId];
+        const nextResets = { ...((eventData?.eventInputResets && typeof eventData.eventInputResets === 'object') ? eventData.eventInputResets : {}) };
+        nextResets[targetEvId] = nextResetToken;
+        const success = await safeUpdateEventImmediate({ eventInputs: all, eventInputResets: nextResets }, false, '입력 초기화');
+        if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
       }
-    } catch (subErr) {
-      console.warn('[clearInputs] subcollection cleanup failed:', subErr);
-      try { diagPush('timeline', { type: 'adminEventManager.clearInputs:remoteFail', eventId: eventId || '', evId: String(ev?.id || ''), error: String(subErr?.message || subErr || '') }); } catch {}
+      // 과거 서브컬렉션은 원본이 아니므로 루트 삭제 성공 후 후처리합니다.
+      try {
+        if (eventId) {
+          const qs = await getDocs(collection(db, 'events', eventId, 'eventInputs'));
+          const jobs = [];
+          qs.forEach((d) => {
+            const row = d.data() || {};
+            if (String(row?.evId || '').trim() === targetEvId) jobs.push(deleteDoc(d.ref));
+          });
+          if (jobs.length) await Promise.all(jobs);
+        }
+      } catch (subErr) {
+        console.warn('[clearInputs] legacy subcollection cleanup failed:', subErr);
+        try { diagPush('timeline', { type: 'adminEventManager.clearInputs:legacyCleanupFail', eventId: eventId || '', evId: targetEvId, error: String(subErr?.message || subErr || '') }); } catch {}
+      }
+      try {
+        diagMerge('adminEventManager', { lastClearInputsAt: Date.now(), eventId: eventId || '', evId: targetEvId, resetToken: nextResetToken });
+        diagPush('timeline', { type: 'adminEventManager.clearInputs:success', eventId: eventId || '', evId: targetEvId, resetToken: nextResetToken });
+      } catch {}
+      try { broadcastEventSync(eventId, { reason: 'clearInputs' }); } catch {}
+      setOpenMenuId(null); setMenuUpId(null);
+      setEditAttemptsText(String(Number(ev.attempts||4)));
+      alert('이벤트 입력이 초기화되었습니다.');
+    } catch (err) {
+      console.error('[EventManager] 입력 초기화 실패:', err);
+      alert(`입력 초기화에 실패했습니다.\n${err?.message || err}`);
+    } finally {
+      clearInputsLockRef.current.delete(targetEvId);
+      setClearingInputsId('');
     }
-
-    if (typeof updateEventInputsTransaction === 'function') {
-      await updateEventInputsTransaction(eventId, (freshBase) => {
-        const next = { ...(freshBase || {}) };
-        delete next[ev.id];
-        return next;
-      }, { eventInputResets: nextResets });
-    } else {
-      await safeUpdateEventImmediate({ eventInputs: all, eventInputResets: nextResets }, false, '입력 초기화');
-    }
-    try {
-      diagMerge('adminEventManager', { lastClearInputsAt: Date.now(), eventId: eventId || '', evId: String(ev?.id || ''), resetToken: nextResetToken });
-      diagPush('timeline', { type: 'adminEventManager.clearInputs:success', eventId: eventId || '', evId: String(ev?.id || ''), resetToken: nextResetToken });
-    } catch {}
-    try { broadcastEventSync(eventId, { reason: 'clearInputs' }); } catch {}
-    setOpenMenuId(null); setMenuUpId(null);
-    setEditAttemptsText(String(Number(ev.attempts||4)));
   };
 
   /* ── 수정 인라인 폼 ───────────────────────────────────── */
@@ -2112,7 +2130,7 @@ if (editForm?.template === 'group-battle') {
   };
 
   const assignHiddenFourball = async () => {
-    if (!hiddenMonitorEvent) return;
+    if (hiddenAssignLockRef.current || !hiddenMonitorEvent) return;
     if (!ensureEventWriteReady('히든 포볼 무작위 배정')) return;
     const params = normalizeHiddenEventParams(hiddenMonitorEvent.params);
     if (params.mode !== 'fourball') return;
@@ -2145,20 +2163,31 @@ if (editForm?.template === 'group-battle') {
           ? '포볼 히든팀을 무작위로 다시 배정할까요? 기존 배정은 덮어씁니다.'
           : '포볼 히든팀을 무작위로 배정할까요?');
     if (!askConfirm(confirmMessage)) return;
+    if (hiddenAssignLockRef.current) return;
+    hiddenAssignLockRef.current = true;
+    setHiddenAssignBusy(true);
 
     const now = Date.now();
-    const buildAssignedSlot = (sourceSlot = {}) => {
+    const buildAssignedSlot = (sourceSlot = {}, liveDef = hiddenMonitorEvent, liveParticipants = participants) => {
+      const liveParams = normalizeHiddenEventParams(liveDef?.params || params);
+      if (liveParams.mode !== 'fourball') throw new Error('히든 이벤트의 포볼 설정이 변경되었습니다. 화면을 새로고침해주세요.');
+      if (liveParams.fourballMode !== 'select' && liveParams.pairGroupMode === 'participant') {
+        const status = getHiddenFourballGroupStatus(liveParticipants, liveParams);
+        if (status.unassigned.length || !status.countA || status.countA !== status.countB) {
+          throw new Error('현재 서버의 A/B 그룹이 미완성이거나 인원이 같지 않습니다. 그룹 설정을 확인해주세요.');
+        }
+      }
       const slot = { ...(sourceSlot || {}) };
       const shared = { ...((slot.shared && typeof slot.shared === 'object') ? slot.shared : {}) };
       const sharedPairs = normalizeHiddenFourballPairs(shared.hiddenFourballPairs || shared.pairs || {});
       const personPairs = getHiddenFourballPairsFromPerson(slot.person || {});
-      const basePairs = params.fourballMode === 'self'
+      const basePairs = liveParams.fourballMode === 'self'
         ? normalizeHiddenFourballPairs({ ...sharedPairs, ...personPairs })
         : {};
       const avoidPairs = normalizeHiddenFourballPairs(shared.hiddenFourballLastPairs || sharedPairs || {});
-      const pairs = params.fourballMode === 'self'
-        ? assignHiddenFourballPairs(participants, params, basePairs, { avoidPairs, recentHistory: shared.hiddenFourballPickHistory || {} })
-        : assignHiddenFourballPairs(participants, params, {}, { avoidPairs, recentHistory: shared.hiddenFourballPickHistory || {} });
+      const pairs = liveParams.fourballMode === 'self'
+        ? assignHiddenFourballPairs(liveParticipants, liveParams, basePairs, { avoidPairs, recentHistory: shared.hiddenFourballPickHistory || {} })
+        : assignHiddenFourballPairs(liveParticipants, liveParams, {}, { avoidPairs, recentHistory: shared.hiddenFourballPickHistory || {} });
 
       const pickHistory = { ...((shared.hiddenFourballPickHistory && typeof shared.hiddenFourballPickHistory === 'object') ? shared.hiddenFourballPickHistory : {}) };
       Object.entries(pairs).forEach(([pid, partnerId]) => {
@@ -2169,7 +2198,7 @@ if (editForm?.template === 'group-battle') {
         pickHistory[key] = [...prev.filter((id) => String(id || '') !== val), val].slice(-6);
       });
 
-      if (params.fourballMode === 'self') {
+      if (liveParams.fourballMode === 'self') {
         const prevPerson = (slot.person && typeof slot.person === 'object') ? slot.person : {};
         const nextPerson = {};
         Object.entries(pairs).forEach(([pid, partnerId]) => {
@@ -2191,9 +2220,14 @@ if (editForm?.template === 'group-battle') {
 
     try {
     if (typeof updateEventInputsTransaction === 'function') {
-      await updateEventInputsTransaction(eventId, (freshBase) => {
+      await updateEventInputsTransaction(eventId, (freshBase, freshEvent) => {
+        const liveDef = (Array.isArray(freshEvent?.events) ? freshEvent.events : [])
+          .find(item => String(item?.id || '') === String(hiddenMonitorEvent.id));
+        if (!liveDef) throw new Error('히든 이벤트가 삭제되었거나 변경되었습니다.');
+        const liveParticipants = Array.isArray(freshEvent?.participants) && freshEvent.participants.length
+          ? freshEvent.participants : participants;
         const next = { ...(freshBase || {}) };
-        next[hiddenMonitorEvent.id] = buildAssignedSlot(next[hiddenMonitorEvent.id] || {});
+        next[hiddenMonitorEvent.id] = buildAssignedSlot(next[hiddenMonitorEvent.id] || {}, liveDef, liveParticipants);
         return next;
       });
     } else {
@@ -2209,6 +2243,9 @@ if (editForm?.template === 'group-battle') {
       alert(String(e?.message || '').startsWith('hidden-forbidden')
         ? '히든 금지-페어 조건을 만족하는 전체 팀 조합이 없습니다. 기존 팀이나 금지-페어를 확인해 주세요.'
         : `포볼 배정에 실패했습니다: ${e?.message || e}`);
+    } finally {
+      hiddenAssignLockRef.current = false;
+      setHiddenAssignBusy(false);
     }
   };
   /* ── 관리자 빠른 입력 ─────────────────────────────────── */
@@ -2631,7 +2668,7 @@ if (editForm?.template === 'group-battle') {
                                 </button>
                               )}
                               {ev?.template === 'pick-lineup' && templateUi(ev?.template).supportsEventInputs !== false && (
-                                <button onClick={() => clearInputs(ev)}>입력 초기화</button>
+                                <button disabled={clearingInputsId === String(ev?.id || '')} onClick={() => clearInputs(ev)}>{clearingInputsId === String(ev?.id || '') ? '초기화 중...' : '입력 초기화'}</button>
                               )}
                             </>
                           ) : (
@@ -2703,7 +2740,7 @@ if (editForm?.template === 'group-battle') {
                                 <button onClick={() => openQuick(ev)}>빠른 입력(관리자)</button>
                               )}
                               {templateUi(ev?.template).supportsEventInputs !== false && (
-                                <button onClick={() => clearInputs(ev)}>입력 초기화</button>
+                                <button disabled={clearingInputsId === String(ev?.id || '')} onClick={() => clearInputs(ev)}>{clearingInputsId === String(ev?.id || '') ? '초기화 중...' : '입력 초기화'}</button>
                               )}
                             </>
                           )}
@@ -3351,6 +3388,7 @@ if (editForm?.template === 'group-battle') {
             onToggleReveal={toggleHiddenReveal}
             onToggleLock={(locked) => toggleHiddenLock(hiddenMonitorEvent, locked)}
             onAssignFourball={assignHiddenFourball}
+            assigningFourball={hiddenAssignBusy}
             onAssignSelection={assignHiddenSelection}
             onCancelSelection={cancelHiddenSelection}
             onSaveForbiddenPairs={saveHiddenForbiddenPairs}

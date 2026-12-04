@@ -64,6 +64,7 @@ export default function HiddenEventMonitor({
   onToggleReveal,
   onToggleLock,
   onAssignFourball,
+  assigningFourball = false,
   onAssignSelection,
   onCancelSelection,
   onSaveForbiddenPairs,
@@ -385,7 +386,7 @@ export default function HiddenEventMonitor({
             <button type="button" style={btnStyle} onClick={showAvoidEditor}>금지-페어</button>
           )}
           {cfg.mode === 'fourball' && cfg.fourballMode !== 'select' && (
-            <button type="button" style={primaryStyle} onClick={onAssignFourball}>포볼 무작위 배정</button>
+            <button type="button" style={primaryStyle} disabled={assigningFourball} onClick={onAssignFourball}>{assigningFourball ? '배정 중...' : '포볼 무작위 배정'}</button>
           )}
           {showDirectionButtons && !editMode && (
             <>
