@@ -1039,6 +1039,7 @@ if (form.template === 'group-battle') {
     try {
       try { diagPush('timeline', { type: 'adminEventManager.clearInputs:start', eventId: eventId || '', evId: targetEvId, existingEventInputsCount: Object.keys(inputsAll || {}).length }); } catch {}
       const nextResetToken = Date.now();
+      const opStartedAt = Date.now();
       // Firestore 트랜잭션이 성공적으로 완료되면 루트 eventInputs 삭제는 이미 커밋되었습니다.
       // 직후 별도 서버 조회의 resetToken 비교는 다른 클라이언트의 메타데이터 갱신으로
       // 실제로 삭제됐어도 실패로 판단할 수 있어 사용하지 않습니다.
@@ -1054,8 +1055,9 @@ if (form.template === 'group-battle') {
           },
         }));
         if (!committedInputs || Object.prototype.hasOwnProperty.call(committedInputs, targetEvId)) {
-          throw new Error('초기화 트랜잭션이 완료되지 않았습니다. 다시 확인해주세요.');
+          throw new Error('초기화 트랜잭션 결과에 해당 이벤트 입력이 남아 있습니다.');
         }
+        try { diagPush('timeline', { type: 'adminEventManager.clearInputs:commit', eventId, evId: targetEvId, tookMs: Date.now() - opStartedAt }); } catch {}
       } else {
         const all = { ...(inputsAll || {}) };
         delete all[targetEvId];
@@ -1064,20 +1066,27 @@ if (form.template === 'group-battle') {
         const success = await safeUpdateEventImmediate({ eventInputs: all, eventInputResets: nextResets }, false, '입력 초기화');
         if (!success) throw new Error('이벤트 입력 저장 경로를 사용할 수 없습니다.');
       }
-      // 과거 서브컬렉션은 원본이 아니므로 루트 삭제 성공 후 후처리합니다.
-      try {
-        if (eventId) {
-          const qs = await getDocs(collection(db, 'events', eventId, 'eventInputs'));
-          const jobs = [];
-          qs.forEach((d) => {
-            const row = d.data() || {};
-            if (String(row?.evId || '').trim() === targetEvId) jobs.push(deleteDoc(d.ref));
-          });
-          if (jobs.length) await Promise.all(jobs);
-        }
-      } catch (subErr) {
-        console.warn('[clearInputs] legacy subcollection cleanup failed:', subErr);
-        try { diagPush('timeline', { type: 'adminEventManager.clearInputs:legacyCleanupFail', eventId: eventId || '', evId: targetEvId, error: String(subErr?.message || subErr || '') }); } catch {}
+      // ✅ [모바일 응답성] 루트 SSOT 초기화 커밋 완료 후 즉시 UI를 갱신합니다.
+      // 이전에는 레거시 eventInputs 서브컬렉션 getDocs/deleteDocs가 끝날 때까지
+      // 초기화 버튼을 붙잡아 모바일에서 첫 번째 탭이 무시된 것처럼 보일 수 있었습니다.
+      // 레거시 정리는 별도 비차단 작업으로 수행하고, 오류는 진단에 남깁니다.
+      if (eventId) {
+        const legacyEventId = String(eventId);
+        const cleanupLegacyInputs = async () => {
+          try {
+            const qs = await getDocs(collection(db, 'events', legacyEventId, 'eventInputs'));
+            const jobs = [];
+            qs.forEach((d) => {
+              const row = d.data() || {};
+              if (String(row?.evId || '').trim() === targetEvId) jobs.push(deleteDoc(d.ref));
+            });
+            if (jobs.length) await Promise.all(jobs);
+          } catch (subErr) {
+            console.warn('[clearInputs] legacy subcollection cleanup failed:', subErr);
+            try { diagPush('timeline', { type: 'adminEventManager.clearInputs:legacyCleanupFail', eventId: legacyEventId, evId: targetEvId, error: String(subErr?.message || subErr || '') }); } catch {}
+          }
+        };
+        void cleanupLegacyInputs();
       }
       try {
         diagMerge('adminEventManager', { lastClearInputsAt: Date.now(), eventId: eventId || '', evId: targetEvId, resetToken: nextResetToken });
@@ -1089,7 +1098,8 @@ if (form.template === 'group-battle') {
       alert('이벤트 입력이 초기화되었습니다.');
     } catch (err) {
       console.error('[EventManager] 입력 초기화 실패:', err);
-      alert(`입력 초기화에 실패했습니다.\n${err?.message || err}`);
+      try { diagPush('timeline', { type: 'adminEventManager.clearInputs:error', eventId, evId: targetEvId, code: String(err?.code || ''), message: String(err?.message || err || '').slice(0, 240) }); } catch {}
+      alert(`입력 초기화에 실패했습니다.\n${err?.message || err}${err?.code ? `\n오류 코드: ${err.code}` : ''}`);
     } finally {
       clearInputsLockRef.current.delete(targetEvId);
       setClearingInputsId('');
@@ -2176,6 +2186,7 @@ if (editForm?.template === 'group-battle') {
 
     const now = Date.now();
     const assignOpId = `${now}-${Math.random().toString(36).slice(2, 10)}`;
+    const assignStartedAt = Date.now();
     const buildAssignedSlot = (sourceSlot = {}, liveDef = hiddenMonitorEvent, liveParticipants = participants) => {
       const liveParams = normalizeHiddenEventParams(liveDef?.params || params);
       if (liveParams.mode !== 'fourball') throw new Error('히든 이벤트의 포볼 설정이 변경되었습니다. 화면을 새로고침해주세요.');
@@ -2258,7 +2269,13 @@ if (editForm?.template === 'group-battle') {
           break;
         } catch (writeError) {
           const code = String(writeError?.code || '').toLowerCase();
-          const retryable = ['aborted', 'unavailable', 'deadline-exceeded', 'resource-exhausted'].some(x => code.includes(x));
+          const message = String(writeError?.message || '').toLowerCase();
+          const retryable = ['aborted', 'unavailable', 'deadline-exceeded', 'resource-exhausted'].some(x => code.includes(x))
+            || (code.includes('failed-precondition') && /offline|network|transaction|retry/.test(message));
+          try { diagPush('timeline', {
+            type: 'adminEventManager.hiddenAssign:writeError', eventId, evId: hiddenMonitorEvent.id,
+            assignOpId, attempt: attempt + 1, code, message: message.slice(0, 240),
+          }); } catch {}
           if (!retryable) throw writeError;
           // 트랜잭션 결과 응답만 유실되었을 수 있으므로 같은 배정을 다시 쓰기 전 확인합니다.
           try {
@@ -2284,7 +2301,7 @@ if (editForm?.template === 'group-battle') {
         diagPush('timeline', {
           type: 'adminEventManager.hiddenAssign:committed',
           eventId: eventId || '', evId: hiddenMonitorEvent.id,
-          pairCount: Object.keys(committedPairs).length / 2,
+          pairCount: Object.keys(committedPairs).length / 2, assignOpId, tookMs: Date.now() - assignStartedAt,
         });
       } catch {}
     alert(params.fourballMode === 'self'
@@ -2292,6 +2309,7 @@ if (editForm?.template === 'group-battle') {
       : '포볼 히든팀 배정이 완료되었습니다. 공개 전까지 참가자에게는 팀원이 보이지 않습니다.');
     } catch (e) {
       console.warn('[HiddenEvent] assignment failed:',e);
+      try { diagPush('timeline', { type: 'adminEventManager.hiddenAssign:error', eventId, evId: hiddenMonitorEvent?.id || '', assignOpId, tookMs: Date.now() - assignStartedAt, code: String(e?.code || ''), message: String(e?.message || e || '').slice(0, 240) }); } catch {}
       alert(String(e?.message || '').startsWith('hidden-forbidden')
         ? '히든 금지-페어 조건을 만족하는 전체 팀 조합이 없습니다. 기존 팀이나 금지-페어를 확인해 주세요.'
         : `포볼 배정에 실패했습니다: ${e?.message || e}`);

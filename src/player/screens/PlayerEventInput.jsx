@@ -2826,14 +2826,13 @@ export default function PlayerEventInput(){
       } catch (txErr) {
         // 의도적으로 거절한 금지-페어 제약을 직접 쓰기 폴백으로 우회하지 않습니다.
         if (String(txErr?.message || '').startsWith('hidden-forbidden')) throw txErr;
-        console.warn('[PlayerEventInput] eventInputs transaction failed; fallback to direct update:', txErr);
-        try { diagPush('timeline', { type: 'playerEventInput.saveDraft:txFallback', eventId: targetEventId, error: String(txErr?.message || txErr || '') }); } catch {}
-        merged = buildMergedEventInputs(inputsByEventServer || {}, eventData || {});
-        if (typeof updateEventImmediate === 'function') {
-          await updateEventImmediate({ eventInputs: merged, inputsUpdatedAt: serverTimestamp(), updatedAt: serverTimestamp() }, false);
-        } else {
-          await updateDoc(doc(db, 'events', targetEventId), { eventInputs: merged, inputsUpdatedAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
+        // ✅ [히든이벤트 모바일 안정화] 트랜잭션이 실패했을 때 화면/캐시에 남은
+        // inputsByEventServer 전체를 updateDoc으로 덮어쓰면, 운영자가 방금
+        // 배정/초기화한 값이 이전 값으로 되살아날 수 있습니다.
+        // 오래된 전체 문서 직접 저장을 금지하고 원래 오류를 호출자에게 전달합니다.
+        console.warn('[PlayerEventInput] eventInputs transaction failed; stale direct-write fallback blocked:', txErr);
+        try { diagPush('timeline', { type: 'playerEventInput.saveDraft:txFailedNoStaleFallback', eventId: targetEventId, error: String(txErr?.message || txErr || '') }); } catch {}
+        throw txErr;
       }
       const savedClone = cloneEventInputs(merged);
       keepSavedDraftVisible(savedClone);

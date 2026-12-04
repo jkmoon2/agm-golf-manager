@@ -1461,6 +1461,15 @@ export function EventProvider({ children }) {
     if (!eid || typeof buildNext !== 'function') return null;
     try { diagPush('timeline', { type: 'event.updateEventInputsTransaction:start', eventId: eid, extraKeys: Object.keys(extra || {}) }); } catch {}
     await ensureAuthed();
+    // ✅ [히든이벤트 모바일 안정화] 이전 디바운스 큐에 저장된 eventInputs가
+    // 현재 트랜잭션의 결과를 뒤늦게 덮는 순서 역전을 방지합니다.
+    // 새 입력 변경은 반드시 이 동기화가 끝난 뒤 최신 서버 문서를 읽어 계산합니다.
+    const pending = queuedUpdatesRef.current;
+    if (pending && String(pending.eventId || '') === eid &&
+        pending.payload && Object.prototype.hasOwnProperty.call(pending.payload, 'eventInputs')) {
+      const flushed = await flushPendingEventWrite('before-eventInputs-transaction');
+      if (!flushed) throw new Error('이전 이벤트 입력 저장이 아직 완료되지 않았습니다. 저장 상태를 확인한 후 다시 시도해주세요.');
+    }
     let nextInputs = null;
     await runTransaction(db, async (tx) => {
       const ref = doc(db, 'events', eid);
@@ -1498,7 +1507,7 @@ export function EventProvider({ children }) {
     } catch {}
     try { broadcastEventSync(eid, { reason: 'updateEventInputsTransaction' }); } catch {}
     return nextInputs;
-  }, [eventId]);
+  }, [eventId, flushPendingEventWrite]);
 
   // publicView 저장/로드 (로컬 미러 포함)
   const publicViewStorageKey = (id) => `roomTableSel:${id || eventId || ''}`;
@@ -1572,19 +1581,21 @@ export function EventProvider({ children }) {
     await updateEventImmediate({ events: next, eventInputs: inputs });
   };
   const setEventInput = async ({ eventDefId, target, key, value }) => {
-    await ensureAuthed();
-    const base = lastEventDataRef.current || {};
-    const all = { ...(base.eventInputs || {}) };
-    const slot = { ...(all[eventDefId] || {}) };
-    const bucket = { ...(slot[target] || {}) };
-    if (value === '' || value == null) {
-      delete bucket[key];
-    } else {
-      bucket[key] = Number(value);
-    }
-    slot[target] = bucket;
-    all[eventDefId] = slot;
-    await updateEventImmediate({ eventInputs: all }, false);
+    // ✅ [히든이벤트 모바일 안정화] 이벤트 입력은 화면 캐시 기반 전체 덮어쓰기를
+    // 사용하지 않고, 다른 관리자/Player 입력과 동일하게 최신 문서 트랜잭션으로 병합합니다.
+    await updateEventInputsTransaction(eventId, (freshBase) => {
+      const all = { ...(freshBase || {}) };
+      const slot = { ...(all[eventDefId] || {}) };
+      const bucket = { ...(slot[target] || {}) };
+      if (value === '' || value == null) {
+        delete bucket[key];
+      } else {
+        bucket[key] = Number(value);
+      }
+      slot[target] = bucket;
+      all[eventDefId] = slot;
+      return all;
+    });
   };
 
   // playerGate 저장 시 서버 타임스탬프도 함께 저장
