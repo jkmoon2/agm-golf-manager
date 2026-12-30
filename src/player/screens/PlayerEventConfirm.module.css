@@ -84,3 +84,13 @@
   padding-right: 6px;
 }
 
+
+/* 미니빙고 방 순위의 5개 열만 작은 화면에서 여백을 줄입니다. */
+.miniBingoWrap.noOverflow { width: auto; }
+.miniBingoWrap .table { min-width: 0; }
+.miniBingoWrap .cell { padding: 0 3px; }
+.miniBingoWrap .cell:nth-child(2) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}

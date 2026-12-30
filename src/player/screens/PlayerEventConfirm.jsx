@@ -1,5 +1,5 @@
 // /src/player/screens/PlayerEventConfirm.jsx
-// (변경사항: JSX는 이전 버전과 동일 — 표/레이아웃/중앙정렬/네비 모두 그대로 유지)
+// 3×3 미니빙고의 방 순위에서 존빅과 빅빙고를 함께 표시합니다.
 // 카드 폭 조정은 CSS에서 처리합니다.
 
 import React, { useMemo, useContext, useEffect } from 'react';
@@ -525,15 +525,16 @@ const events = useMemo(
         }));
         return { kind: 'person', metricLabel: '빙고', rows };
       }
-      const bigMap = new Map((data.largeRoomRows || []).map((r) => [String(r?.key || r?.room || ''), Number(r?.value || 0)]));
+      const bigMap = new Map((data.largeRoomRows || []).map((r) => [String(r?.key || r?.room || ''), r]));
       const rows = (data.roomRows || []).map((r, i) => ({
         key: r.key || String(i),
         rank: i + 1,
         label: r.name,
         value: r.value,
-        bigValue: bigMap.get(String(r.key || r.room || '')),
+        bigValue: bigMap.get(String(r.key || r.room || ''))?.value ?? 0,
+        zoneBigValue: bigMap.get(String(r.key || r.room || ''))?.zoneBigTotal ?? 0,
       }));
-      return { kind: 'room', metricLabel: '빙고', extraMetricLabel: data.boardCellCount === 9 ? '빅빙고' : '', rows };
+      return { kind: 'room', metricLabel: '빙고', showZoneBig: data.boardCellCount === 9, extraMetricLabel: data.boardCellCount === 9 ? '빅빙고' : '', rows };
     }
 
     // ── group-room-hole-battle(그룹/방 홀별 지목전) ───────────────
@@ -921,20 +922,22 @@ const events = useMemo(
                   <EventAttemptRanking key={ev.id} eventDef={ev} participants={participants}
                     inputs={inputsByEvent?.[ev.id] || {}} roomNames={effectiveRoomNames} />
                 )}
-                <div className={`${baseCss.tableWrap} ${tCss.noOverflow}`}>
+                <div className={`${baseCss.tableWrap} ${tCss.noOverflow} ${res.showZoneBig ? tCss.miniBingoWrap : ''}`}>
                   <table className={`${tCss.table} ${tCss['kind-' + res.kind]} ${res.isHiddenPersonal ? tCss.hiddenPersonalTable : ''}`}>
                     <colgroup>
-                      <col style={{ width: res.isHiddenPersonal ? 44 : (res.isHiddenFourball ? 46 : 56) }} />
+                      <col style={{ width: res.showZoneBig ? '15%' : (res.isHiddenPersonal ? 44 : (res.isHiddenFourball ? 46 : 56)) }} />
                       {res.kind === 'person' && <col style={{ width: res.isHiddenPersonal ? '27%' : '50%' }} />}
                       <col style={res.isHiddenPersonal ? { width: '27%' } : (res.isHiddenFourball ? { width: '54%' } : undefined)} />
-                      {hasExtraMetric && <col style={{ width: res.isHiddenPersonal ? 48 : 58 }} />}
-                      <col style={{ width: res.isHiddenPersonal ? 48 : (res.isHiddenFourball ? 78 : 80) }} />
+                      {res.showZoneBig && <col style={{ width: '16%' }} />}
+                      {hasExtraMetric && <col style={{ width: res.showZoneBig ? '19%' : (res.isHiddenPersonal ? 48 : 58) }} />}
+                      <col style={{ width: res.showZoneBig ? '16%' : (res.isHiddenPersonal ? 48 : (res.isHiddenFourball ? 78 : 80)) }} />
                     </colgroup>
                     <thead>
                       <tr>
                         <th className={tCss.cell}>순위</th>
                         {res.kind === 'person' && <th className={tCss.cell}>{res.personHeader || '닉네임'}</th>}
                         <th className={tCss.cell}>{res.roomHeader || (res.kind === 'room' ? '방' : res.kind === 'team' ? '팀' : (res.kind === 'group' ? '그룹' : (res.kind === 'jo' ? '방' : '방')))}</th>
+                        {res.showZoneBig && <th className={tCss.cell} style={{ color: '#dc2626' }}>존빅</th>}
                         {hasExtraMetric && <th className={tCss.cell} style={{ color: '#2563eb' }}>{res.extraMetricLabel}</th>}
                         <th className={tCss.cell}>{res.metricLabel || '점수'}</th>
                       </tr>
@@ -942,7 +945,7 @@ const events = useMemo(
                     <tbody>
                       {res.rows.length === 0 && (
                         <tr>
-                          <td className={tCss.cell} colSpan={(res.kind==='person' ? 4 : 3) + (hasExtraMetric ? 1 : 0)} style={{ color:'#999' }}>
+                          <td className={tCss.cell} colSpan={(res.kind==='person' ? 4 : 3) + (hasExtraMetric ? 1 : 0) + (res.showZoneBig ? 1 : 0)} style={{ color:'#999' }}>
                             입력된 데이터가 없습니다.
                           </td>
                         </tr>
@@ -954,6 +957,7 @@ const events = useMemo(
                           <td className={tCss.cell}>
                             {res.kind === 'person' ? (row.room || '-') : row.label}
                           </td>
+                          {res.showZoneBig && <td className={tCss.cell} style={{ color: '#dc2626' }}>{fmtScore(row.zoneBigValue)}</td>}
                           {hasExtraMetric && <td className={tCss.cell} style={{ color: '#2563eb', fontWeight: res.isHiddenFourball ? 900 : undefined }}>{row.bigDisplayText ? row.bigDisplayText : (row.bigValue == null ? '' : fmtScore(row.bigValue))}</td>}
                           <td className={tCss.cell} style={{ color: res.isHiddenFourball ? '#be123c' : (res.isHiddenPersonal && row.status === 'win' ? '#1d4ed8' : (res.isHiddenPersonal && row.status === 'lose' ? '#be123c' : undefined)), fontWeight: res.isHiddenFourball || res.isHiddenPersonal ? 900 : undefined }}>{row.displayText ? row.displayText : fmtScore(row.value)}</td>
                         </tr>
