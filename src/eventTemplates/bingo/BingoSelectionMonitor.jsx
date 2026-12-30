@@ -106,7 +106,7 @@ export default function BingoSelectionMonitor({
 
   return (
     <div style={backdrop} onClick={() => (typeof onClose === 'function' ? onClose() : null)}>
-      <div style={card} onClick={(e) => e.stopPropagation()}>
+      <div style={boardCellCount === 9 ? miniCard : card} onClick={(e) => e.stopPropagation()}>
         <div style={headerRow}>
           <div style={{ minWidth: 0 }}>
             <div style={title}>빙고 입력 현황 / 마감</div>
@@ -131,7 +131,7 @@ export default function BingoSelectionMonitor({
         </div>
 
         {mode === 'status' ? (
-          <>
+          <div key={mode} style={boardCellCount === 9 ? miniBody : undefined}>
             <div style={summaryBox}>
               <div style={summaryItem}><b>{doneCount}</b> / {rows.length} 완료</div>
               <div style={summaryItem}>상태: <b style={{ color: locked ? '#dc2626' : '#2563eb' }}>{locked ? '마감' : '진행중'}</b></div>
@@ -161,9 +161,9 @@ export default function BingoSelectionMonitor({
                 </div>
               ))}
             </div>
-          </>
+          </div>
         ) : mode === 'special' ? (
-          <>
+          <div key={mode} style={boardCellCount === 9 ? miniBody : undefined}>
             <div style={summaryBox}>
               <div style={summaryItem}>선택된 Special Zone <b>{specialZones.length}</b>칸</div>
               <div style={summaryItem}><b>{specialDoneRows.length}</b>명 완료</div>
@@ -198,18 +198,16 @@ export default function BingoSelectionMonitor({
             ) : (
               <div style={{ ...emptyText, marginTop: 12 }}>설정된 Special Zone이 없습니다.</div>
             )}
-          </>
+          </div>
         ) : (
           <>
             {boardCellCount === 9 ? (
-              <>
+              <div key={mode} style={miniBody}>
                 <div style={summaryBox}>
                   {showZoneBig ? (
                     <>
                       <div style={summaryItem}>존빅 달성 <b>{bigRows.filter((row) => row.zoneBigTotal > 0).length}</b> / {bigRows.length}개 방</div>
-                      <div style={summaryText}>{specialZones.length
-                        ? '6칸 모두 Special Zone인 빅빙고만 인정합니다. 하트가 0~1개면 1존빅, 2개 이상이면 하트 수만큼 셉니다.'
-                        : '설정된 Special Zone이 없습니다.'}</div>
+                      {!specialZones.length && <div style={summaryText}>설정된 Special Zone이 없습니다.</div>}
                     </>
                   ) : <div style={summaryItem}>Big빙고 확인 방 <b>{bigRows.length}</b>개</div>}
                 </div>
@@ -236,7 +234,7 @@ export default function BingoSelectionMonitor({
                     </div>
                   ))}
                 </div>
-              </>
+              </div>
             ) : (
               <div style={{ ...emptyText, marginTop: 12 }}>Big빙고는 3×3(9칸) 빙고판에서만 확인할 수 있습니다.</div>
             )}
@@ -267,6 +265,18 @@ const card = {
   padding: 12,
   boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
 };
+// 미니빙고 네 탭은 입력 현황의 높이를 유지하고 탭 아래 내용만 스크롤합니다.
+const miniCard = {
+  ...card,
+  boxSizing: 'border-box',
+  height: '85dvh',
+  maxHeight: '100%',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gridTemplateRows: 'auto auto minmax(0, 1fr)',
+  overflow: 'hidden',
+};
+const miniBody = { minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' };
 const headerRow = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 };
 const title = { fontWeight: 800, fontSize: 16, color: '#183153' };
 const subTitle = { marginTop: 4, fontSize: 12, color: '#667085', lineHeight: 1.45 };
