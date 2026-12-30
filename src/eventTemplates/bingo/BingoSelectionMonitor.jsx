@@ -1,6 +1,7 @@
 // /src/eventTemplates/bingo/BingoSelectionMonitor.jsx
 import React, { useEffect, useMemo, useState } from 'react';
-import { buildLargeBingoPreview, computeBingoCount, extractBingoPersonInput, getBingoHoleValues, getBingoMarkType, normalizeBingoBoardCellCount, normalizeBingoLargeOrder, normalizeBingoSelectedHoles, normalizeBingoSpecialZones } from '../../events/bingo';
+import { buildLargeBingoPreview, computeBingoCount, extractBingoPersonInput, getBingoHoleValues, getBingoSpecialZoneStats, getLargeBingoRoomOrder, normalizeBingoBoardCellCount, normalizeBingoSelectedHoles, normalizeBingoSpecialZones } from '../../events/bingo';
+import { getAssignmentRoom } from '../../utils/assignmentCompat';
 
 function roomLabel(roomNames, roomNo) {
   const idx = Number(roomNo) - 1;
@@ -10,20 +11,10 @@ function roomLabel(roomNames, roomNo) {
   return Number.isFinite(Number(roomNo)) && Number(roomNo) >= 1 ? `${roomNo}번방` : '-';
 }
 
-function getSpecialZoneStats(state, selectedHoles, specialZones, boardCellCount = 16) {
-  const zones = normalizeBingoSpecialZones(specialZones, boardCellCount);
-  const holeValues = getBingoHoleValues(state.values, selectedHoles);
-  const filled = zones.reduce((count, position) => {
-    const holeNo = Number(Array.isArray(state.board) ? state.board[position - 1] : '');
-    if (!Number.isInteger(holeNo)) return count;
-    const markType = getBingoMarkType(holeValues[holeNo]);
-    return (markType === 'circle' || markType === 'heart') ? count + 1 : count;
-  }, 0);
-  return {
-    total: zones.length,
-    filled,
-    complete: zones.length > 0 && filled === zones.length,
-  };
+function lineLabel(index) {
+  if (index < 6) return `가로 ${index + 1}행`;
+  if (index < 12) return `세로 ${index - 5}열`;
+  return index === 12 ? '대각선 ↘' : '대각선 ↙';
 }
 
 export default function BingoSelectionMonitor({
@@ -61,12 +52,12 @@ export default function BingoSelectionMonitor({
       const holeValues = getBingoHoleValues(state.values, selectedHoles);
       const bingoCount = computeBingoCount(state.board, holeValues, boardCellCount);
       const complete = inputCount === selectedHoles.length && boardCount === boardCellCount;
-      const special = getSpecialZoneStats(state, selectedHoles, specialZones, boardCellCount);
+      const special = getBingoSpecialZoneStats(state.board, holeValues, specialZones, boardCellCount);
       return {
         id: String(p?.id ?? ''),
         name: String(p?.nickname || ''),
-        roomNo: Number(p?.room || 0),
-        roomLabel: roomLabel(roomNames, p?.room),
+        roomNo: Number(getAssignmentRoom(p) || 0),
+        roomLabel: roomLabel(roomNames, getAssignmentRoom(p)),
         board: state.board,
         holeValues,
         inputCount,
@@ -86,7 +77,7 @@ export default function BingoSelectionMonitor({
     const orders = (inputsByEvent?.shared?.largeBingoOrders && typeof inputsByEvent.shared.largeBingoOrders === 'object') ? inputsByEvent.shared.largeBingoOrders : {};
     return roomNos.map((roomNo) => {
       const members = rows.filter((row) => Number(row.roomNo || 0) === roomNo);
-      const order = normalizeBingoLargeOrder(orders[String(roomNo)], members.map((row) => row.id));
+      const order = getLargeBingoRoomOrder(orders[String(roomNo)], participants, roomNo);
       const preview = buildLargeBingoPreview(members.map((row) => ({
         pid: row.id,
         name: row.name,
@@ -97,11 +88,18 @@ export default function BingoSelectionMonitor({
         roomNo,
         name: roomLabel(roomNames, roomNo),
         total: Number(preview?.total || 0),
+        zoneBigTotal: preview.zoneBigTotal,
+        zoneBigLines: preview.zoneBigLines.map(({ lineIndex, pids, score }) => ({
+          score,
+          label: lineLabel(lineIndex),
+          names: pids.map((pid) => members.find((row) => row.id === pid)?.name || '-').join(' + '),
+        })),
         members: members.map((row) => row.name).filter(Boolean).join(' · '),
       };
     });
-  }, [boardCellCount, rows, inputsByEvent, roomNames, specialZones]);
+  }, [boardCellCount, rows, inputsByEvent, roomNames, specialZones, participants]);
 
+  const showZoneBig = boardCellCount === 9 && mode === 'zoneBig';
   const doneCount = rows.filter((row) => row.complete).length;
   const specialDoneRows = rows.filter((row) => row.specialComplete);
   const locked = !!eventDef?.params?.inputLocked;
@@ -117,10 +115,19 @@ export default function BingoSelectionMonitor({
           <button type="button" style={btn} onClick={() => (typeof onClose === 'function' ? onClose() : null)}>닫기</button>
         </div>
 
-        <div style={tabRow}>
-          <button type="button" style={mode === 'status' ? tabBtnOn : tabBtn} onClick={() => setMode('status')}>입력 현황</button>
-          <button type="button" style={mode === 'special' ? tabBtnOn : tabBtn} onClick={() => setMode('special')}>Special Zone</button>
-          <button type="button" style={mode === 'big' ? tabBtnOn : tabBtn} onClick={() => setMode('big')}>Big빙고</button>
+        <div style={boardCellCount === 9 ? miniTabRow : tabRow}>
+          {[
+            ['status', '입력 현황'], ['special', 'Special Zone'], ['big', 'Big빙고'],
+            ...(boardCellCount === 9 ? [['zoneBig', 'Zone Big빙고']] : []),
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={mode === key}
+              style={{ ...(mode === key ? tabBtnOn : tabBtn), ...(boardCellCount === 9 ? miniTabBtn : {}) }}
+              onClick={() => setMode(key)}
+            >{label}</button>
+          ))}
         </div>
 
         {mode === 'status' ? (
@@ -197,7 +204,14 @@ export default function BingoSelectionMonitor({
             {boardCellCount === 9 ? (
               <>
                 <div style={summaryBox}>
-                  <div style={summaryItem}>Big빙고 확인 방 <b>{bigRows.length}</b>개</div>
+                  {showZoneBig ? (
+                    <>
+                      <div style={summaryItem}>존빅 달성 <b>{bigRows.filter((row) => row.zoneBigTotal > 0).length}</b> / {bigRows.length}개 방</div>
+                      <div style={summaryText}>{specialZones.length
+                        ? '6칸 모두 Special Zone인 빅빙고만 인정합니다. 하트가 0~1개면 1존빅, 2개 이상이면 하트 수만큼 셉니다.'
+                        : '설정된 Special Zone이 없습니다.'}</div>
+                    </>
+                  ) : <div style={summaryItem}>Big빙고 확인 방 <b>{bigRows.length}</b>개</div>}
                 </div>
                 <div style={listWrap}>
                   {bigRows.map((row) => (
@@ -207,10 +221,17 @@ export default function BingoSelectionMonitor({
                           <span style={rowName}>{row.name}</span>
                           <span style={rowMeta}> ({row.members || '참가자 없음'})</span>
                         </div>
-                        <span style={bigBadge}>{row.total}빙고</span>
+                        <span style={bigBadge}>{showZoneBig ? `${row.zoneBigTotal}존빅` : `${row.total}빙고`}</span>
                       </div>
                       <div style={rowBody}>
-                        <div style={summaryText}>4명의 3×3 Mini빙고판을 합친 6×6 Big빙고 달성 현황입니다.</div>
+                        {showZoneBig ? (
+                          <>
+                            <div style={summaryText}>존빅 완성 {row.zoneBigLines.length}줄 · 빅빙고 {row.total}개</div>
+                            {row.zoneBigLines.map((line) => (
+                              <div key={line.label} style={metaLine}>{line.label} · {line.names} · <b>{line.score}존빅</b></div>
+                            ))}
+                          </>
+                        ) : <div style={summaryText}>4명의 3×3 Mini빙고판을 합친 6×6 Big빙고 달성 현황입니다.</div>}
                       </div>
                     </div>
                   ))}
@@ -250,6 +271,8 @@ const headerRow = { display: 'flex', justifyContent: 'space-between', alignItems
 const title = { fontWeight: 800, fontSize: 16, color: '#183153' };
 const subTitle = { marginTop: 4, fontSize: 12, color: '#667085', lineHeight: 1.45 };
 const tabRow = { marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 };
+const miniTabRow = { ...tabRow, gridTemplateColumns: '0.9fr 1.2fr 0.85fr 1.25fr', gap: 4 };
+const miniTabBtn = { minWidth: 0, minHeight: 40, padding: '5px 1px', fontSize: 'clamp(11px, 3.1vw, 13px)', wordBreak: 'keep-all', lineHeight: 1.25 };
 const tabBtn = { border: '1px solid #d7dfea', background: '#f8fafc', color: '#475467', borderRadius: 10, padding: '10px 12px', fontSize: 13, fontWeight: 700, cursor: 'pointer' };
 const tabBtnOn = { ...tabBtn, borderColor: '#2563eb', background: '#edf4ff', color: '#1d4ed8' };
 const summaryBox = { marginTop: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' };
@@ -265,7 +288,7 @@ const metaLine = { fontSize: 12, color: '#667085' };
 const badgeBase = { display: 'inline-flex', alignItems: 'center', height: 24, padding: '0 8px', borderRadius: 999, fontSize: 12, border: '1px solid' };
 const badgeDone = { ...badgeBase, color: '#10b981', borderColor: '#a7f3d0', background: '#ecfdf5' };
 const badgeWait = { ...badgeBase, color: '#6b7280', borderColor: '#d1d5db', background: '#f9fafb' };
-const bigBadge = { ...badgeBase, color: '#2563eb', borderColor: '#bfdbfe', background: '#eff6ff', fontWeight: 800 };
+const bigBadge = { ...badgeBase, flexShrink: 0, whiteSpace: 'nowrap', color: '#2563eb', borderColor: '#bfdbfe', background: '#eff6ff', fontWeight: 800 };
 const btn = { border: '1px solid #cbd5e1', background: '#fff', borderRadius: 10, padding: '8px 12px', fontSize: 13, cursor: 'pointer' };
 const btnPrimary = { ...btn, borderColor: '#2563eb', background: '#2563eb', color: '#fff', fontWeight: 700 };
 const btnSub = { ...btn, borderColor: '#d1d5db', background: '#f8fafc', color: '#344054', fontWeight: 700 };

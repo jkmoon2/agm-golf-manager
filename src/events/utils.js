@@ -1,6 +1,52 @@
 // /src/events/utils.js
 // 팀(포볼) 구성 계산 유틸 - Step8 로직과 동일한 규칙을 최대한 유지
 
+import { getAssignmentPartnerId } from '../utils/assignmentCompat';
+
+// STEP3의 기본 방 배치를 미니빙고 현황 및 STEP6에서도 동일하게 사용합니다.
+const MAX_PER_ROOM = 4;
+
+export function orderSlotsByPairs(roomArr = [], allParticipants = []) {
+  const N    = Array.isArray(allParticipants) ? allParticipants.length : 0;
+  const half = Math.floor(N / 2) || 0;
+  const asNum = (v) => Number(v ?? NaN);
+
+  const slot = [null, null, null, null];
+  const used = new Set();
+
+  const pairs = [];
+  roomArr
+    .filter((p) => Number.isFinite(asNum(p?.id)) && asNum(p.id) < half)
+    .forEach((p1) => {
+      const id1 = asNum(p1.id);
+      if (used.has(id1)) return;
+      const partnerId = getAssignmentPartnerId(p1);
+      const partner = roomArr.find(
+        (x) => Number.isFinite(asNum(x?.id)) && asNum(x.id) === asNum(partnerId)
+      );
+      if (partner && !used.has(asNum(partner.id))) {
+        pairs.push([p1, partner]);
+        used.add(id1); used.add(asNum(partner.id));
+      }
+    });
+
+  pairs.forEach((pair, idx) => {
+    if (idx === 0) { slot[0] = pair[0]; slot[1] = pair[1]; }
+    else if (idx === 1) { slot[2] = pair[0]; slot[3] = pair[1]; }
+  });
+
+  roomArr.forEach((p) => {
+    const pid = Number.isFinite(asNum(p?.id)) ? asNum(p.id) : String(p?.id ?? '');
+    if (!used.has(pid)) {
+      const empty = slot.findIndex((x) => x === null);
+      if (empty >= 0) { slot[empty] = p; used.add(pid); }
+    }
+  });
+
+  while (slot.length < MAX_PER_ROOM) slot.push(null);
+  return slot.slice(0, MAX_PER_ROOM);
+}
+
 export function buildTeamsByRoom(participants = [], roomCount = 4) {
   const byRoom = Array.from({ length: roomCount }, () => []);
   (participants || []).forEach(p => {

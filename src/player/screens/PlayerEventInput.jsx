@@ -18,7 +18,8 @@ import { computeGroupRoomHoleBattle, countParticipantUsageForRow, getBattleCellI
 import { getRankScoreGroupSide, getRankScorePairGroupLabel, normalizeRankScoreDirectPairs, normalizeRankScoreGameParams, normalizeRankScorePairs } from '../../events/rankScoreGame';
 import { assignHiddenFourballPairs, isHiddenForbiddenPair, computeHiddenEvent, getHiddenFourballGroupStatus, getHiddenFourballPairsFromPerson, getHiddenFourballSide, getHiddenHandicapAdjustment, getHiddenOpponentId, normalizeHiddenEventParams, normalizeHiddenFourballPairs } from '../../events/hiddenEvent';
 import { diagMerge, diagPush } from '../../utils/agmDiag';
-import { getAssignmentPartnerId, getAssignmentRoom } from '../../utils/assignmentCompat';
+import { getAssignmentRoom } from '../../utils/assignmentCompat';
+import { orderSlotsByPairs } from '../../events/utils';
 import { filterSkillRoomEventParticipants, isSkillRoomEventParticipant } from '../../utils/skillRoom';
 
 
@@ -259,15 +260,19 @@ function BingoPreviewCard({ name, bingoCount, board, holeValues, specialZones = 
 }
 
 
-function LargeBingoPreviewCard({ total, cells = [] }) {
+function LargeBingoPreviewCard({ total, zoneBigTotal, cells = [] }) {
   const safeCells = Array.isArray(cells) ? cells : [];
   return (
     <div style={{ border: '2px solid #7c3aed', borderRadius: 16, background: '#fff', padding: 12, width: '100%', boxSizing: 'border-box', boxShadow: '0 0 0 3px rgba(124,58,237,.10)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 8 }}>
         <div style={{ fontSize: 17, fontWeight: 900, color: '#16376c' }}>Big빙고판</div>
-        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 2, color: '#7c2d12', lineHeight: 1 }}>
-          <span style={{ fontSize: BINGO_COUNT_NUMBER_FONT_SIZE, fontWeight: 900 }}>{Number(total || 0)}</span>
-          <span style={{ fontSize: BINGO_COUNT_LABEL_FONT_SIZE, fontWeight: 400 }}>빙고</span>
+        <div style={{ display: 'flex', gap: 10, marginLeft: 'auto', whiteSpace: 'nowrap' }}>
+          {[[zoneBigTotal, '존빅', '#007aff'], [total, '빙고', '#7c2d12']].map(([value, label, color]) => (
+            <div key={label} style={{ display: 'flex', alignItems: 'flex-end', gap: 2, color, lineHeight: 1 }}>
+              <span style={{ fontSize: BINGO_COUNT_NUMBER_FONT_SIZE, fontWeight: 900 }}>{Number(value || 0)}</span>
+              <span style={{ fontSize: BINGO_COUNT_LABEL_FONT_SIZE, fontWeight: 400 }}>{label}</span>
+            </div>
+          ))}
         </div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 4 }}>
@@ -402,49 +407,6 @@ function readRoomFromLocal(eventId){
     if (Number.isFinite(n) && n >= 1) return n;
   } catch {}
   return NaN;
-}
-
-const MAX_PER_ROOM = 4;
-
-function orderSlotsByPairs(roomArr = [], allParticipants = []) {
-  const N    = Array.isArray(allParticipants) ? allParticipants.length : 0;
-  const half = Math.floor(N / 2) || 0;
-  const asNum = (v) => Number(v ?? NaN);
-
-  const slot = [null, null, null, null];
-  const used = new Set();
-
-  const pairs = [];
-  roomArr
-    .filter((p) => Number.isFinite(asNum(p?.id)) && asNum(p.id) < half)
-    .forEach((p1) => {
-      const id1 = asNum(p1.id);
-      if (used.has(id1)) return;
-      const partnerId = getAssignmentPartnerId(p1);
-      const partner = roomArr.find(
-        (x) => Number.isFinite(asNum(x?.id)) && asNum(x.id) === asNum(partnerId)
-      );
-      if (partner && !used.has(asNum(partner.id))) {
-        pairs.push([p1, partner]);
-        used.add(id1); used.add(asNum(partner.id));
-      }
-    });
-
-  pairs.forEach((pair, idx) => {
-    if (idx === 0) { slot[0] = pair[0]; slot[1] = pair[1]; }
-    else if (idx === 1) { slot[2] = pair[0]; slot[3] = pair[1]; }
-  });
-
-  roomArr.forEach((p) => {
-    const pid = asNum(p?.id);
-    if (!used.has(pid)) {
-      const empty = slot.findIndex((x) => x === null);
-      if (empty >= 0) { slot[empty] = p; used.add(pid); }
-    }
-  });
-
-  while (slot.length < MAX_PER_ROOM) slot.push(null);
-  return slot.slice(0, MAX_PER_ROOM);
 }
 
 function inferRoomFromSelf(participants = [], eventData = {}, opt = {}) {
@@ -4355,7 +4317,7 @@ export default function PlayerEventInput(){
                           );
                         })}
                       </div>
-                      <LargeBingoPreviewCard total={bingoLargePreview.total} cells={bingoLargePreview.cells} />
+                      <LargeBingoPreviewCard total={bingoLargePreview.total} zoneBigTotal={bingoLargePreview.zoneBigTotal} cells={bingoLargePreview.cells} />
                     </div>
                   )}
                 </div>

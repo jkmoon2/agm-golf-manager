@@ -1,7 +1,8 @@
 // /src/events/bingo.js
 // 빙고 이벤트 계산/정규화 유틸
 
-import { buildTeamsByRoom } from './utils';
+import { buildTeamsByRoom, orderSlotsByPairs } from './utils';
+import { getAssignmentRoom } from '../utils/assignmentCompat';
 
 export const BINGO_LINES_4X4 = [
   [0, 1, 2, 3],
@@ -206,11 +207,11 @@ function getRoomLabel(roomNo, roomNames = []) {
 }
 
 export function normalizeBingoLargeOrder(rawOrder, roomMemberIds = []) {
-  const ids = (Array.isArray(roomMemberIds) ? roomMemberIds : []).map((id) => String(id || '')).filter(Boolean);
+  const ids = (Array.isArray(roomMemberIds) ? roomMemberIds : []).map((id) => String(id ?? '')).filter(Boolean);
   const seen = new Set();
   const out = [];
   (Array.isArray(rawOrder) ? rawOrder : []).forEach((id) => {
-    const key = String(id || '');
+    const key = String(id ?? '');
     if (!key || !ids.includes(key) || seen.has(key)) return;
     seen.add(key);
     out.push(key);
@@ -225,32 +226,62 @@ export function normalizeBingoLargeOrder(rawOrder, roomMemberIds = []) {
   return out.slice(0, 4);
 }
 
+// 리더가 정한 배치를 우선하고 비어 있는 자리는 STEP3과 같은 순서로 채웁니다.
+export function getLargeBingoRoomOrder(savedOrder, participants, roomNo) {
+  const members = participants.filter((p) => Number(getAssignmentRoom(p)) === Number(roomNo));
+  const roomIds = orderSlotsByPairs(members, participants).filter(Boolean).map((p) => p.id);
+  return normalizeBingoLargeOrder(savedOrder, roomIds);
+}
+
+export function getBingoSpecialZoneStats(board, holeValues, specialZones, boardCellCount) {
+  const zones = normalizeBingoSpecialZones(specialZones, boardCellCount);
+  const filled = zones.filter((pos) => {
+    const hole = board?.[pos - 1];
+    return !!hole && !!getBingoMarkType(holeValues?.[hole]);
+  }).length;
+  return { total: zones.length, filled, complete: zones.length > 0 && filled === zones.length };
+}
+
 export function buildLargeBingoPreview(boardRows = [], order = [], specialZones = []) {
   const rows = Array.isArray(boardRows) ? boardRows : [];
   const ids = rows.map((row) => String(row?.pid ?? row?.participantId ?? row?.id ?? '')).filter(Boolean);
   const safeOrder = normalizeBingoLargeOrder(order, ids);
   const byId = new Map(rows.map((row) => [String(row?.pid ?? row?.participantId ?? row?.id ?? ''), row]));
+  const zones = normalizeBingoSpecialZones(specialZones, 9);
+  const boards = safeOrder.map((pid) => normalizeBingoBoard(pid ? byId.get(pid)?.board : null, ALL_HOLES, 9));
   const bigCells = Array.from({ length: 36 }, (_, idx) => {
     const r = Math.floor(idx / 6);
     const c = idx % 6;
     const quad = (r < 3 ? 0 : 2) + (c < 3 ? 0 : 1);
     const inner = (r % 3) * 3 + (c % 3);
     const pid = safeOrder[quad] || '';
-    const row = byId.get(String(pid || '')) || null;
-    const board = normalizeBingoBoard(row?.board, ALL_HOLES, 9);
-    const holeNo = Number(board[inner]);
-    const mark = Number.isInteger(holeNo) ? getBingoMarkType(row?.holeValues?.[holeNo]) : '';
+    const row = pid ? byId.get(pid) : null;
+    const holeNo = boards[quad][inner];
+    const mark = holeNo ? getBingoMarkType(row?.holeValues?.[holeNo]) : '';
     return {
       idx,
       pid,
       name: String(row?.name || ''),
       holeNo: Number.isInteger(holeNo) ? holeNo : '',
       mark,
-      specialZone: normalizeBingoSpecialZones(specialZones, 9).includes(inner + 1),
+      specialZone: zones.includes(inner + 1),
     };
   });
-  const total = LARGE_BINGO_LINES_6X6.reduce((sum, line) => sum + scoreLineBingo(line.map((idx) => bigCells[idx]?.mark || '')), 0);
-  return { order: safeOrder, cells: bigCells, total };
+  let total = 0;
+  let zoneBigTotal = 0;
+  const zoneBigLines = [];
+  LARGE_BINGO_LINES_6X6.forEach((line, lineIndex) => {
+    const score = scoreLineBingo(line.map((idx) => bigCells[idx].mark));
+    if (!score) return;
+    total += score;
+    // 완성된 빅빙고 중 여섯 칸 모두 스페셜존인 줄에 같은 점수(하트 가산 포함)를 적용합니다.
+    if (line.every((idx) => bigCells[idx].specialZone)) {
+      const pids = [bigCells[line[0]].pid, bigCells[line[5]].pid];
+      zoneBigTotal += score;
+      zoneBigLines.push({ lineIndex, pids, score });
+    }
+  });
+  return { order: safeOrder, cells: bigCells, total, zoneBigTotal, zoneBigLines };
 }
 
 export function buildBingoRoomRowsFromPersonRows(personRows = [], roomCount = 0, roomNames = []) {
@@ -297,7 +328,7 @@ export function buildBingoTeamRowsFromPersonRows(personRows = [], participants =
 export function computeBingo(eventDef, participants = [], inputsByEvent = {}, options = {}) {
   const params = eventDef?.params || {};
   const roomNames = Array.isArray(options?.roomNames) ? options.roomNames : [];
-  const roomCount = Number(options?.roomCount || 0) || Math.max(0, ...participants.map((p) => Number(p?.room || 0)));
+  const roomCount = Number(options?.roomCount || 0) || Math.max(0, ...participants.map((p) => Number(getAssignmentRoom(p) || 0)));
   const rankOrder = eventDef?.rankOrder === 'asc' ? 'asc' : 'desc';
   const boardCellCount = normalizeBingoBoardCellCount(params.boardCellCount);
   const selectedHoles = normalizeBingoSelectedHoles(params.selectedHoles, boardCellCount);
@@ -311,7 +342,7 @@ export function computeBingo(eventDef, participants = [], inputsByEvent = {}, op
     const personInput = extractBingoPersonInput(byEventPerson?.[pid], selectedHoles, boardCellCount);
     const holeValues = getBingoHoleValues(personInput.values, selectedHoles);
     const bingoCount = computeBingoCount(personInput.board, holeValues, boardCellCount);
-    const roomNo = Number(p?.room || 0);
+    const roomNo = Number(getAssignmentRoom(p) || 0);
     return {
       key: pid || String(Math.random()),
       id: pid,
@@ -344,7 +375,7 @@ export function computeBingo(eventDef, participants = [], inputsByEvent = {}, op
       })),
     }));
     const largeOrders = byEventShared?.largeBingoOrders && typeof byEventShared.largeBingoOrders === 'object' ? byEventShared.largeBingoOrders : {};
-    const largeOrder = normalizeBingoLargeOrder(largeOrders[String(roomNo)], slots.map((slot) => slot.participantId));
+    const largeOrder = boardCellCount === 9 ? getLargeBingoRoomOrder(largeOrders[String(roomNo)], participants, roomNo) : [];
     const largeBingo = boardCellCount === 9
       ? buildLargeBingoPreview(slots.map((slot) => ({ pid: slot.participantId, name: slot.name, board: slot.board, holeValues: slot.holeValues })), largeOrder, specialZones)
       : null;
@@ -364,6 +395,7 @@ export function computeBingo(eventDef, participants = [], inputsByEvent = {}, op
         room: room.roomNo,
         name: room.name,
         value: Number(room?.largeBingo?.total || 0),
+        zoneBigTotal: Number(room?.largeBingo?.zoneBigTotal || 0),
         memberCount: (room.slots || []).length,
       }))
     : [];
